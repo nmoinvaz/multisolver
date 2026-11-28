@@ -42,13 +42,10 @@
 //! assert!((loc.nearest.re - 2.0).abs() <= loc.nearest.bar);
 //! assert!((loc.nearest.alpha + 1.0).abs() <= loc.nearest.alpha_bar);
 //! ```
-use multidouble::dd::DD;
-use multidouble::od::OD;
-use multidouble::qd::QD;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-/// The arithmetic of the locator: f64 and multidouble's scalars ([`DD`], [`QD`], [`OD`], the `Scalar` of `Double`,
-/// `Quad` and `Octo`)
+/// The arithmetic of the locator: f64 and multidouble's scalars (`DD`, `QD`, `OD`, the `Scalar` of `Double`, `Quad` and
+/// `Octo`)
 pub trait Real:
     Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Div<Output = Self> + Neg<Output = Self>
 {
@@ -62,39 +59,21 @@ pub trait Real:
     fn sqrt(self) -> Self;
 }
 
-impl Real for f64 {
-    const UNIT: f64 = 2.220446049250313e-16;
+/// Every number type of multidouble's `real::Real` (f64, `DD`, `QD`, `OD`), through its operations; `UNIT` is its
+/// `UNIT`. A blanket impl and not a supertrait, so that a wrapper outside multidouble (a downstream crate's scalar)
+/// implements `Real` with these four items without implementing all of `real::Real`.
+impl<T: multidouble::real::Real> Real for T {
+    const UNIT: f64 = <T as multidouble::real::Real>::UNIT;
     fn from_f64(x: f64) -> Self {
-        x
+        <T as multidouble::real::Real>::from_f64(x)
     }
     fn to_f64(self) -> f64 {
-        self
+        multidouble::real::Real::to_f64(self)
     }
     fn sqrt(self) -> Self {
-        f64::sqrt(self)
+        multidouble::real::Real::sqrt(self)
     }
 }
-
-macro_rules! real_multidouble {
-    ($t:ty, $unit:expr) => {
-        impl Real for $t {
-            const UNIT: f64 = $unit;
-            fn from_f64(x: f64) -> Self {
-                <$t>::from_f64(x)
-            }
-            fn to_f64(self) -> f64 {
-                <$t>::to_f64(self)
-            }
-            fn sqrt(self) -> Self {
-                <$t>::sqrt(self)
-            }
-        }
-    };
-}
-
-real_multidouble!(DD, 4.930380657631324e-32);
-real_multidouble!(QD, 2.4308653429145085e-63);
-real_multidouble!(OD, 5.909106315382871e-126);
 
 /// The fitted model of the coefficients
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -621,6 +600,8 @@ pub fn locate_at<T: Real>(c: &[T], model: Model, first: usize, degree: usize, op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use multidouble::dd::DD;
+    use multidouble::qd::QD;
 
     /// y = 3 - 2 s + s^2 / 2 at s = i / 5, i = 1 ... 20, fitted by `lstsq` with the columns 1, s, s^2: the coefficients
     /// to 1e-12 in f64, 1e-27 in double-double and 1e-57 in quad-double (the errors formed in the lane's arithmetic).

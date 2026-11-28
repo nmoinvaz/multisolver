@@ -20,6 +20,11 @@ rayon = "1.10"
 # the plain-array SIMD backend of multidouble on every target
 portable = ["multidouble/portable"]
 
+# TESTING ONLY, until a multidouble release has `real::Real`: the branch of the pull request that adds it. Delete this
+# section and take that release in `[dependencies]`.
+[patch.crates-io]
+multidouble = { git = "https://github.com/nmoinvaz/multidouble", branch = "feat/real-trait" }
+
 [[example]]
 name = "graphs"
 # its controls of the planted-truth checks run with the tests
