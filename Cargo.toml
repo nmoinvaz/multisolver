@@ -13,17 +13,12 @@ exclude = ["/.github", "/.claude", "/CLAUDE.md", "/docs", "/scripts", "/lean"]
 
 [dependencies]
 # 4.5.0: the Precision trait (Double, Quad, Octo) and its LUs; the blocked complex LU; 6.1.0: TransposeSolve
-multidouble = "6.1.0"
+multidouble = "6.2.0"
 rayon = "1.10"
 
 [features]
 # the plain-array SIMD backend of multidouble on every target
 portable = ["multidouble/portable"]
-
-# TESTING ONLY, until a multidouble release has `real::Real`: the branch of the pull request that adds it. Delete this
-# section and take that release in `[dependencies]`.
-[patch.crates-io]
-multidouble = { git = "https://github.com/nmoinvaz/multidouble", branch = "feat/real-trait" }
 
 [[example]]
 name = "graphs"
