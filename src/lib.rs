@@ -33,6 +33,9 @@
 //!   principle, and Muller's method for one zero;
 //! * [`circle`]: the winding number of an analytic function on a circle, and the places of the zeros inside from its
 //!   power sums;
+//! * [`eig`]: the eigenvalues of an analytic matrix family T(lambda) inside a circle by Beyn's contour integral, and
+//!   one eigenpair's polish by Newton's method on the bordered system or by residual inverse iteration, over a
+//!   [`eig::Nep`] that solves T(z) X = V;
 //! * [`prec`]: helpers for states held as part arrays in any of the precisions.
 //!
 //! A problem is its residual and its exact Jacobian. Here x^2 = 2 in double-double, solved by the damped Newton loop:
@@ -70,6 +73,7 @@ pub mod anm;
 pub mod arclength;
 pub mod circle;
 pub mod deflation;
+pub mod eig;
 pub mod equil;
 pub mod gcr;
 pub mod homotopy;
