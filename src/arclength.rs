@@ -16,7 +16,8 @@
 //! factor its Newton matrix (a singular one at the prediction). [`step_from`] corrects from a prediction the caller
 //! gives, such as a series' sum, and can leave the end's tangent to the caller. After a step taken the next ds is ds (theta_target / theta_0)^(1/2), within
 //! [ds / 2, 2 ds] and [`ds_min`, `ds_max`], since the tangent predictor's error, and theta_0 with it, grow as ds^2.
-//! The rule needs theta_0, so the corrector damps by the correction rule.
+//! The rule needs theta_0, so the corrector damps by the correction rule. The start is solved before the
+//! continuation, at its parameter, and may damp by either rule ([`solve_start`]).
 //!
 //! [`ds_min`]: ArcOpts::ds_min
 //! [`ds_max`]: ArcOpts::ds_max
@@ -26,7 +27,7 @@
 //! each s corrected as a step: near a simple fold p - p_fold is of order (s - s_fold)^2, so p_fold carries about twice
 //! the digits of s_fold.
 use crate::gcr::recip;
-use crate::newton::{newton_with, norm2, Damping, Factored, NewtonOpts, NewtonReport};
+use crate::newton::{newton, newton_with, norm2, Damping, Factored, NewtonOpts, NewtonReport};
 use crate::prec::parts;
 use crate::{Family, Problem};
 use multidouble::dd::DD;
@@ -242,6 +243,33 @@ pub fn start<P: Precision<Native>, Fa: Family<P> + ?Sized, F: Factored<P>>(
     })
 }
 
+/// The first point of a branch from a guess z at the parameter p: Newton's method on the member at p ([`AtParam`],
+/// [`newton`] with the exact Jacobian) by `opts`, then [`start`] at its solution. The solve may damp by either rule.
+/// The step control of [`continuation`] reads the contraction theta_0 of the corrector's steps alone, so a guess the
+/// correction rule refuses, far from the branch or where J is nearly singular, can be solved by the residual rule
+/// and the branch then followed by a corrector that damps by the correction rule. Returns the point and the solve's
+/// report, or an error when the solve does not converge.
+pub fn solve_start<P: Precision<Native>, Fa: Family<P> + ?Sized, F: Factored<P>>(
+    fam: &Fa,
+    z: &[&[f64]],
+    p: P::Scalar,
+    dir: f64,
+    opts: &NewtonOpts,
+    factor: impl Fn(&Bordered<'_, P, Fa>, &[&[f64]]) -> Result<F, String>,
+) -> Result<(Point<P>, NewtonReport), String> {
+    let mut z: Vec<Vec<f64>> = z.iter().map(|q| q.to_vec()).collect();
+    let rep = newton::<P, _>(&AtParam { fam, p }, &mut z, opts)?;
+    if !rep.converged {
+        return Err(format!(
+            "solve_start: the member at the start did not converge: {:?} at max |F| {:e}",
+            rep.stop,
+            rep.fnorm.last().copied().unwrap_or(f64::NAN)
+        ));
+    }
+    let pt = start::<P, Fa, F>(fam, &parts(&z), p, dir, opts.par, factor)?;
+    Ok((pt, rep))
+}
+
 /// One step of length ds from `at`: the prediction w + ds t, the corrector `newton_with` on [`Bordered`] from it with
 /// `opts` and the factors `factor` forms, and the tangent at the corrected point oriented by t. Returns the
 /// corrector's report and, when it converged, the new point; no point, and an empty report, when `factor` fails (a
@@ -326,7 +354,8 @@ pub struct ArcOpts {
     /// take a step whose corrector damped (some lambda below 1), as long as its first contraction, normalized to a
     /// full step's when that step was damped, is below `theta_max`; false, the default, refuses it
     pub accept_damped: bool,
-    /// the corrector's settings, with the correction rule's damping (`Damping::Correction`)
+    /// the corrector's settings, with the correction rule's damping (`Damping::Correction`), whose contraction
+    /// theta_0 the step control reads; the start is solved apart from them, by either rule ([`solve_start`])
     pub newton: NewtonOpts,
 }
 
@@ -382,7 +411,11 @@ pub fn continuation<P: Precision<Native>, Fa: Family<P> + ?Sized, F: Factored<P>
         ));
     }
     if opts.newton.damping != Damping::Correction {
-        return Err("continuation: the step control needs the correction rule's contraction theta_0".into());
+        return Err(
+            "continuation: the step control needs the correction rule's contraction theta_0 (the start may be solved \
+             by either rule: solve_start)"
+                .into(),
+        );
     }
     let mut path = Path {
         points: vec![start],

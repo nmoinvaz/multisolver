@@ -55,7 +55,9 @@ In octo-double, the Newton matrix factored in double-double reaches the same acc
 | `locate` | the nearest singularity of a series from its coefficients in f64, double-, quad- and octo-double: its place, its exponent and whether it is real or one of a conjugate pair, by the ratio method of Domb and Sykes or a three-term recurrence fitted over a grid of windows and degrees, with an error bar from its disagreement with the nearby windows and degrees, an estimator range and not a bound |
 
 Pseudo-arclength continuation follows a branch through both of its folds and locates them, where continuation in the
-parameter stops at the first.
+parameter stops at the first. Its step control reads the correction rule's contraction, so the corrector damps by that
+rule. The start is solved apart from it by `arclength::solve_start`, by either rule, so a guess the correction rule
+refuses can be solved by the residual rule.
 
 ![Pseudo-arclength continuation through two folds](docs/graphs/fold.svg)
 
