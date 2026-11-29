@@ -2,7 +2,7 @@
 //! in (z_1, p), so that the branch turns back at p = 1, with the residual's rows mixed by a dense matrix.
 
 use multisolver::arclength::{
-    continuation, locate_fold, start, tangent, ArcOpts, AtParam, Bordered, FoldOpts, Path, Point,
+    continuation, locate_fold, solve_start, start, tangent, ArcOpts, AtParam, Bordered, FoldOpts, Path, Point,
 };
 use multisolver::multidouble::linalg::ld_for;
 use multisolver::newton::{exact, lowered, newton, Damping, Factored, Lower, NewtonOpts};
@@ -148,6 +148,11 @@ fn corrector(tol: f64) -> NewtonOpts {
 fn branch<P: Precision<Native>>(fam: &Fold<P>, tol: f64) -> Path<P> {
     let z0 = z_start::<P>();
     let a = start::<P, _, _>(fam, &parts(&z0), P::ZERO, 1.0, false, ex::<P>).unwrap();
+    follow::<P>(fam, a, tol)
+}
+
+/// `branch` from the first point `a`
+fn follow<P: Precision<Native>>(fam: &Fold<P>, a: Point<P>, tol: f64) -> Path<P> {
     let opts = ArcOpts {
         max_points: 200,
         newton: corrector(tol),
@@ -629,6 +634,61 @@ fn continuation_refuses_the_residual_rule() {
         fold_path(0.1, 1e-8, 0.125, 4, Damping::Correction).is_ok(),
         "control did not fire"
     );
+}
+
+/// a guess of the start at p = 0 near the fold of z_1 in z: z_1 = 1e-4, the rest 0, where J's first column is nearly 0
+fn near_fold_guess() -> Vec<Vec<f64>> {
+    let mut z = vec![vec![0.0; N], vec![0.0; N]];
+    z[0][0] = 1e-4;
+    z
+}
+
+/// Pass, written before the first run: from a guess at p = 0 with z_1 = 1e-4, where J is nearly singular and the
+/// Newton step about 5000 long, `solve_start` with the correction rule returns an error (its trials do not contract
+/// for any lambda down to 2^-10), and with the residual rule it converges to the branch's start, z within 1e-29 of
+/// (1, 0.5, 0.125, ...), and the continuation from that point with the correction rule's corrector passes the
+/// checks of `continuation_passes_a_fold`. The control: the guess itself fails the 1e-27 check of max |G|.
+#[test]
+fn solve_start_takes_either_rule() {
+    let fam = Fold::<Double>::new();
+    let guess = near_fold_guess();
+    let rule = |damping| NewtonOpts {
+        damping,
+        ..corrector(1e-30)
+    };
+    let e = solve_start::<Double, _, _>(
+        &fam,
+        &parts(&guess),
+        DD::ZERO,
+        1.0,
+        &rule(Damping::Correction),
+        ex::<Double>,
+    );
+    println!("correction rule: {:?}", e.as_ref().map(|(_, r)| r.fnorm.len()));
+    assert!(e.is_err());
+    let (a, rep) = solve_start::<Double, _, _>(
+        &fam,
+        &parts(&guess),
+        DD::ZERO,
+        1.0,
+        &rule(Damping::Residual),
+        ex::<Double>,
+    )
+    .unwrap();
+    let want = z_start::<Double>();
+    let dz = (0..N)
+        .map(|i| {
+            (DD::new(a.z[0][i], a.z[1][i]) - DD::new(want[0][i], want[1][i]))
+                .hi
+                .abs()
+        })
+        .fold(0.0, nan_max);
+    println!("residual rule: {} steps, z off by {dz:.3e}", rep.fnorm.len() - 1);
+    assert!(rep.converged && dz <= 1e-29);
+    let path = follow::<Double>(&fam, a, 1e-30);
+    assert_eq!(path_checks(&fam, &path, 1e-27), [true; 3]);
+    let ge = g_err::<Double>(&fam, &guess, DD::ZERO);
+    assert!(ge > 1e-27, "control did not fire: max |G| {ge:e} at the guess");
 }
 
 /// Pass, written before the first run: a start for which `stop` returns true ends the continuation there, with one
