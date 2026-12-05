@@ -34,6 +34,12 @@ pub fn max_abs<P: Precision<Native>>(x: &[P::Scalar]) -> f64 {
     x.iter().map(|&v| P::to_dd(v).hi.abs()).fold(0.0, nan_max)
 }
 
+/// The index of the first scalar whose hi part (double-double rounding) is NaN or infinite, the entry that makes
+/// [`max_abs`] not finite
+pub(crate) fn first_non_finite<P: Precision<Native>>(x: &[P::Scalar]) -> Option<usize> {
+    x.iter().position(|&v| !P::to_dd(v).hi.is_finite())
+}
+
 /// A state in more parts: the given part arrays, then zero arrays up to `parts` (a double-double state as the start
 /// of a quad-double Newton, a quad-double one for octo-double)
 pub fn widen(z: &[Vec<f64>], parts: usize) -> Vec<Vec<f64>> {

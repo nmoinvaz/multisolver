@@ -31,7 +31,7 @@ use crate::newton::{
     axpy, check_opts, correction_step, slow, weights, wnorm, Damping, Factored, NewtonOpts, NewtonReport, Prev, Stop,
     Trial,
 };
-use crate::prec::{max_abs, parts};
+use crate::prec::{first_non_finite, max_abs, parts};
 use crate::Problem;
 use multidouble::dd::DD;
 use multidouble::precision::Precision;
@@ -126,6 +126,7 @@ pub fn newton_quasi<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P
         rep.fnorm.push(fmax);
         if !fmax.is_finite() {
             rep.stop = Stop::NotFinite;
+            rep.non_finite_row = first_non_finite::<P>(&f);
             return Ok((rep, info));
         }
         if fmax <= opts.tol {
