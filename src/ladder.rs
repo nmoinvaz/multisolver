@@ -108,8 +108,9 @@ pub fn jacobian_ladder(res: Prec, max_iter: usize) -> Vec<Stage> {
     ]
 }
 
-/// What [`newton_ladder`] did: each stage run with its report, whose `stop` says why it ended and whose last `fnorm`
-/// is the floor or the tolerance it reached; the Jacobians formed; and whether the last stage converged
+/// What [`newton_ladder`] did: each stage run with its report, whose `stop` says why it ended (with `non_finite_row`
+/// the row of a residual that is not finite) and whose last `fnorm` is the floor or the tolerance it reached; the
+/// Jacobians formed; and whether the last stage converged
 #[derive(Clone, Debug)]
 pub struct LadderReport {
     pub stages: Vec<(Stage, NewtonReport)>,

@@ -20,7 +20,7 @@
 //! The Newton matrix need not be factored in P: with the residual in P, factors of the Jacobian rounded to
 //! double-double or f64 ([`Lowered`], [`newton_lowered`]) converge to P's accuracy linearly, at a contraction of
 //! about cond(J) 2^-104 or 2^-53 per step (iterative refinement; Moler, J. ACM 14 (1967) 316).
-use crate::prec::{max_abs, nan_max, parts};
+use crate::prec::{first_non_finite, max_abs, nan_max, parts};
 use crate::Problem;
 use multidouble::dd::DD;
 use multidouble::linalg::DDLu;
@@ -122,7 +122,7 @@ pub enum Stop {
     Floor { cut: f64, dz: f64 },
     /// the correction rule found no acceptable lambda above 2^-max_halvings
     Refused,
-    /// a residual that is not finite
+    /// a residual that is not finite, at the row [`NewtonReport::non_finite_row`]
     NotFinite,
     /// `max_iter` steps without another stop
     MaxIter,
@@ -140,6 +140,10 @@ pub struct NewtonReport {
     pub dz_bar: Vec<f64>,
     pub converged: bool,
     pub stop: Stop,
+    /// With [`Stop::NotFinite`], the index of the first entry of F that is NaN or infinite, in the order of
+    /// [`Problem::residual`]'s result (the residual at the iterate, or the last trial's with the residual rule); None
+    /// with any other stop.
+    pub non_finite_row: Option<usize>,
 }
 
 impl NewtonReport {
@@ -162,6 +166,7 @@ impl NewtonReport {
             dz_bar: Vec::new(),
             converged: false,
             stop: Stop::MaxIter,
+            non_finite_row: None,
         }
     }
 }
@@ -641,6 +646,7 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
         rep.fnorm.push(fmax);
         if !fmax.is_finite() {
             rep.stop = Stop::NotFinite;
+            rep.non_finite_row = first_non_finite::<P>(&f);
             return Ok(rep);
         }
         if fmax <= opts.tol {
@@ -849,6 +855,7 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
         rep.fnorm.push(fn0);
         if !fn0.is_finite() {
             rep.stop = Stop::NotFinite;
+            rep.non_finite_row = first_non_finite::<P>(&f);
             return Ok(rep);
         }
         if fn0 <= opts.tol {
@@ -879,6 +886,7 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
         if !fnn.is_finite() {
             rep.fnorm.push(fnn);
             rep.stop = Stop::NotFinite;
+            rep.non_finite_row = first_non_finite::<P>(&ft);
             return Ok(rep);
         }
         let fell = fnn < fn0;
