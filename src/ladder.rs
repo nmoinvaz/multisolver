@@ -122,7 +122,8 @@ pub struct LadderReport {
 enum Lu {
     Low(Lowered),
     Quad(FactorsIn<Quad>),
-    Octo(FactorsIn<Octo>),
+    // boxed, as an octo-double LU (multidouble's ODMixedLu) is several times the others' size
+    Octo(Box<FactorsIn<Octo>>),
 }
 
 impl<P: Precision<Native>> Factored<P> for Lu {
@@ -130,7 +131,7 @@ impl<P: Precision<Native>> Factored<P> for Lu {
         match self {
             Lu::Low(l) => Factored::<P>::solve_neg(l, r),
             Lu::Quad(f) => Factored::<P>::solve_neg(f, r),
-            Lu::Octo(f) => Factored::<P>::solve_neg(f, r),
+            Lu::Octo(f) => Factored::<P>::solve_neg(&**f, r),
         }
     }
 }
@@ -171,7 +172,7 @@ where
             Solve::F64 => Lu::Low(Lowered::factor(n, ld, c, Lower::F64, self.par)?),
             Solve::Double => Lu::Low(Lowered::factor(n, ld, c, Lower::Double, self.par)?),
             Solve::Quad => Lu::Quad(FactorsIn::factor(n, ld, c, self.par)?),
-            Solve::Octo => Lu::Octo(FactorsIn::factor(n, ld, c, self.par)?),
+            Solve::Octo => Lu::Octo(Box::new(FactorsIn::factor(n, ld, c, self.par)?)),
         })
     }
 }
