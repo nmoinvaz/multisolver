@@ -13,8 +13,9 @@ exclude = ["/.github", "/.claude", "/CLAUDE.md", "/docs", "/scripts", "/lean"]
 
 [dependencies]
 # 4.5.0: the Precision trait (Double, Quad, Octo) and its LUs; the blocked complex LU; 6.1.0: TransposeSolve; 6.10.0:
-# the quad- and octo-double LUs in panels from n = 32 and 24
-multidouble = "6.10.0"
+# the quad- and octo-double LUs in panels from n = 32 and 24; 7.0.0: Octo's LU is ODMixedLu, a quad-double LU refined
+# in octo-double, with NaN for x where a solve fails
+multidouble = "7.0.0"
 rayon = "1.10"
 
 [features]
