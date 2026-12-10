@@ -12,6 +12,7 @@
 //! Newton's method at its end, with the step control of hp's anm_run.py.
 use crate::newton::{exact, Factored};
 use crate::prec::{max_abs, parts};
+use crate::real::root;
 use crate::{Jvp, ResidualJet};
 use multidouble::dd::DD;
 use multidouble::precision::Precision;
@@ -123,7 +124,7 @@ impl<P: Precision<Native>> Branch<P> {
         if last == 0.0 {
             return f64::INFINITY;
         }
-        (delta * max_abs::<P>(&self.z[1]) / last).powf(1.0 / (n - 1) as f64)
+        root(delta * max_abs::<P>(&self.z[1]) / last, (n - 1) as u32)
     }
 }
 

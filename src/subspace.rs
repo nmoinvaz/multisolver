@@ -8,6 +8,7 @@
 //! Removing a weak subspace from Newton's steps keeps the well-determined part of the solution converging without its
 //! second-order error leaking into directions the equations fix only weakly (the reduced Newton step of Deuflhard,
 //! Numer. Math. 22 (1974) 289, with the weak subspace given rather than found from the rank).
+use crate::bits::{ilog2, pow2};
 use crate::gcr::recip;
 use crate::newton::{newton_with, Factored, NewtonOpts, NewtonReport};
 use crate::prec::nan_max;
@@ -253,7 +254,7 @@ pub fn remove<P: Precision<Native>>(x: &mut [P::Scalar], basis: &[Vec<f64>]) {
     for b in basis {
         let m = b.iter().map(|v| v.abs()).fold(0.0, nan_max);
         let sc = if m > 0.0 && m.is_finite() {
-            2f64.powi(-(m.log2().floor() as i32).clamp(-1000, 1000))
+            pow2(-ilog2(m).clamp(-1000, 1000))
         } else {
             1.0
         };

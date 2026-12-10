@@ -20,6 +20,7 @@
 //! The Newton matrix need not be factored in P: with the residual in P, factors of the Jacobian rounded to
 //! double-double or f64 ([`Lowered`], [`newton_lowered`]) converge to P's accuracy linearly, at a contraction of
 //! about cond(J) 2^-104 or 2^-53 per step (iterative refinement; Moler, J. ACM 14 (1967) 316).
+use crate::bits::pow2;
 use crate::prec::{first_non_finite, max_abs, nan_max, parts};
 use crate::Problem;
 use multidouble::dd::DD;
@@ -759,7 +760,12 @@ pub(crate) fn correction_step<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: 
     opts: &NewtonOpts,
     proj: Option<Project>,
 ) -> Result<Trial<P>, String> {
-    let lam_min = 0.5f64.powi(opts.max_halvings as i32);
+    // 2^-max_halvings, which rounds to zero past 2^-1074
+    let lam_min = if opts.max_halvings > 1074 {
+        0.0
+    } else {
+        pow2(-(opts.max_halvings as i32))
+    };
     let dz = lu.try_solve_neg(f)?;
     let ndz = wnorm::<P>(&dz, w);
     let mut lam = match prev {
