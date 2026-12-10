@@ -33,6 +33,8 @@
 //! here (a QR by modified Gram-Schmidt, a one-sided Jacobi SVD, a Hessenberg reduction and a shifted QR iteration for
 //! the eigenvalues of the reduced matrix) work on matrices of the probes' size, not on T.
 
+use crate::bits::{ilog2, pow2};
+use crate::real::{hypot, ln, sin_cos};
 pub use crate::winding::C64;
 
 /// The family T(z): its solve, its action and its derivative's action, at complex z
@@ -67,7 +69,10 @@ fn scale(a: C64, s: f64) -> C64 {
     (a.0 * s, a.1 * s)
 }
 fn abs(a: C64) -> f64 {
-    a.0.hypot(a.1)
+    hypot(a.0, a.1)
+}
+fn sq(x: f64) -> f64 {
+    x * x
 }
 fn div(a: C64, b: C64) -> C64 {
     // Smith's division on operands scaled by a power of two near |b|, so that neither the denominator's sum
@@ -76,7 +81,7 @@ fn div(a: C64, b: C64) -> C64 {
     if m == 0.0 || !m.is_finite() {
         return (a.0 / m, a.1 / m);
     }
-    let e = 2f64.powi((m.log2().floor() as i32).clamp(-1022, 1023)); // a normal power of two for every finite nonzero m
+    let e = pow2(ilog2(m).clamp(-1022, 1023)); // a normal power of two for every finite nonzero m
     let (a, b) = ((a.0 / e, a.1 / e), (b.0 / e, b.1 / e));
     if b.0.abs() >= b.1.abs() {
         let r = b.1 / b.0;
@@ -112,11 +117,7 @@ fn norm(a: &[C64]) -> f64 {
     if m == 0.0 || !m.is_finite() {
         return m;
     }
-    m * a
-        .iter()
-        .map(|x| (x.0 / m).powi(2) + (x.1 / m).powi(2))
-        .sum::<f64>()
-        .sqrt()
+    m * a.iter().map(|x| sq(x.0 / m) + sq(x.1 / m)).sum::<f64>().sqrt()
 }
 
 /// the start of a polish: u = x0 / |x0| and x = x0 / (u^H x0); a zero or non-finite x0 is refused
@@ -174,7 +175,7 @@ fn svd_jacobi(a: &[C64], p: usize) -> (Vec<C64>, Vec<f64>, Vec<C64>) {
     // the singular values are scaled back
     let am = a.iter().map(|x| abs(*x)).fold(0.0, f64::max);
     let sc = if am > 0.0 && am.is_finite() {
-        2f64.powi((am.log2().floor() as i32).clamp(-1022, 1023))
+        pow2(ilog2(am).clamp(-1022, 1023))
     } else {
         1.0
     };
@@ -187,8 +188,8 @@ fn svd_jacobi(a: &[C64], p: usize) -> (Vec<C64>, Vec<f64>, Vec<C64>) {
         let mut off = 0.0f64;
         for i in 0..p {
             for j in i + 1..p {
-                let al = norm(&w[i * p..(i + 1) * p]).powi(2);
-                let be = norm(&w[j * p..(j + 1) * p]).powi(2);
+                let al = sq(norm(&w[i * p..(i + 1) * p]));
+                let be = sq(norm(&w[j * p..(j + 1) * p]));
                 let ga = dot(&w[i * p..(i + 1) * p], &w[j * p..(j + 1) * p]);
                 let g = abs(ga);
                 if g == 0.0 || g <= 1e-15 * (al * be).sqrt() {
@@ -241,7 +242,7 @@ fn eig_small(b: &[C64], k: usize) -> Result<(Vec<C64>, Vec<C64>), String> {
     // so that the rotations' and the shift's squares neither underflow nor overflow
     let bmax = b.iter().map(|x| abs(*x)).fold(0.0, f64::max);
     let sc = if bmax > 0.0 && bmax.is_finite() {
-        2f64.powi((bmax.log2().floor() as i32).clamp(-1022, 1023))
+        pow2(ilog2(bmax).clamp(-1022, 1023))
     } else {
         1.0
     };
@@ -265,7 +266,7 @@ fn eig_small(b: &[C64], k: usize) -> Result<(Vec<C64>, Vec<C64>), String> {
         };
         let mut v = x.clone();
         v[0] = add(v[0], scale(ph, nx));
-        let nv2 = norm(&v).powi(2);
+        let nv2 = sq(norm(&v));
         // H <- (I - 2 v v^H / nv2) H (rows c+1..), then H <- H (I - 2 v v^H / nv2) (columns c+1..), Z <- Z P
         for j in 0..k {
             let s = (c + 1..k).fold((0.0, 0.0), |s, i| add(s, mul(conj(v[i - c - 1]), h[at(i, j)])));
@@ -332,7 +333,7 @@ fn eig_small(b: &[C64], k: usize) -> Result<(Vec<C64>, Vec<C64>), String> {
         let mut x = sub(h[at(lo, lo)], mu);
         let mut y = h[at(lo + 1, lo)];
         for i in lo..hi - 1 {
-            let r = (abs(x).powi(2) + abs(y).powi(2)).sqrt();
+            let r = (sq(abs(x)) + sq(abs(y))).sqrt();
             let (cs, sn) = if r == 0.0 {
                 ((1.0, 0.0), (0.0, 0.0))
             } else {
@@ -458,7 +459,7 @@ fn normals(n: usize, seed: u64) -> Vec<f64> {
         ((s.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 + 0.5) / (1u64 << 53) as f64
     };
     (0..n)
-        .map(|_| (-2.0 * u().ln()).sqrt() * (std::f64::consts::TAU * u()).cos())
+        .map(|_| (-2.0 * ln(u())).sqrt() * sin_cos(std::f64::consts::TAU * u()).1)
         .collect()
 }
 
@@ -539,7 +540,8 @@ pub fn beyn<T: Nep>(t: &T, c: C64, r: f64, opts: &BeynOpts) -> Result<BeynReport
     let pts = if half { nn / 2 } else { nn };
     for j in 0..pts {
         let th = std::f64::consts::TAU * (j as f64 + 0.5) / nn as f64;
-        let e = (th.cos(), th.sin());
+        let (sn, cs) = sin_cos(th);
+        let e = (cs, sn);
         let z = add(c, scale(e, r));
         let w = scale(e, r / nn as f64);
         let x = t.solve(z, &v, p)?;
