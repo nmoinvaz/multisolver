@@ -8,10 +8,10 @@
 //! Removing a weak subspace from Newton's steps keeps the well-determined part of the solution converging without its
 //! second-order error leaking into directions the equations fix only weakly (the reduced Newton step of Deuflhard,
 //! Numer. Math. 22 (1974) 289, with the weak subspace given rather than found from the rank).
-use crate::bits::{ilog2, pow2};
 use crate::gcr::recip;
 use crate::newton::{newton_with, Factored, NewtonOpts, NewtonReport};
 use crate::prec::nan_max;
+use crate::real::{ilog2, pow2};
 use crate::Problem;
 use multidouble::dd::DD;
 use multidouble::dense::{eigh, DdMat, MAX_SWEEPS};

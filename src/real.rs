@@ -4,6 +4,8 @@
 use multidouble::dd::DD;
 use multidouble::real::Real;
 
+// 2^e and floor(log2 |a|) from the bits, where f64::powi is left to the optimizer and a rounded log2 can step up
+pub(crate) use multidouble::dd::{ilog2, pow2i as pow2};
 pub(crate) use multidouble::real::{atan2, hypot};
 
 /// e^x, within 1/2 ulp + 5.465 u^2 e^x (multidouble's `Real::exp` for f64)

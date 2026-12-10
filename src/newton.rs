@@ -20,8 +20,8 @@
 //! The Newton matrix need not be factored in P: with the residual in P, factors of the Jacobian rounded to
 //! double-double or f64 ([`Lowered`], [`newton_lowered`]) converge to P's accuracy linearly, at a contraction of
 //! about cond(J) 2^-104 or 2^-53 per step (iterative refinement; Moler, J. ACM 14 (1967) 316).
-use crate::bits::pow2;
 use crate::prec::{first_non_finite, max_abs, nan_max, parts};
+use crate::real::pow2;
 use crate::Problem;
 use multidouble::dd::DD;
 use multidouble::linalg::DDLu;

@@ -33,8 +33,7 @@
 //! here (a QR by modified Gram-Schmidt, a one-sided Jacobi SVD, a Hessenberg reduction and a shifted QR iteration for
 //! the eigenvalues of the reduced matrix) work on matrices of the probes' size, not on T.
 
-use crate::bits::{ilog2, pow2};
-use crate::real::{hypot, ln, sin_cos};
+use crate::real::{hypot, ilog2, ln, pow2, sin_cos};
 pub use crate::winding::C64;
 
 /// The family T(z): its solve, its action and its derivative's action, at complex z

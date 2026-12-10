@@ -25,9 +25,9 @@
 //! problem, preconditioned by an approximate factorization, and [`newton_refined`] runs the damped Newton loops with
 //! it. The steps are then exact Newton steps to the loop's tolerance, at the cost of a few products each, where the
 //! approximate factorization alone converges only linearly.
-use crate::bits::pow2;
 use crate::newton::{newton_with, norm2, Factored, NewtonOpts, NewtonReport};
 use crate::prec::parts;
+use crate::real::pow2;
 use crate::Jvp;
 use multidouble::dd::DD;
 use multidouble::precision::Precision;
