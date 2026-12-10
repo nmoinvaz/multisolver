@@ -17,7 +17,9 @@
 //! chord step that cuts max |F| by less than `floor_cut`, or that the damping refuses, has new factors formed for the
 //! next step instead of ending the stage. Only a step with factors formed at its own iterate stops a stage at the
 //! floor.
-use crate::newton::{check_opts, damped, Factored, FactorsIn, Lower, Lowered, NewtonOpts, NewtonReport, Source, Stop};
+use crate::newton::{
+    check_opts, damped, Factored, FactorsIn, Hooks, Lower, Lowered, NewtonOpts, NewtonReport, Source, Stop,
+};
 use crate::Problem;
 use multidouble::precision::{Double, Octo, Precision, Quad};
 use multidouble::simd::Native;
@@ -246,9 +248,9 @@ where
             formed: 0,
         };
         let rep = match st.res {
-            Prec::Double => damped::<Double, Pr, Rc<Lu>>(pr, z, &o, &mut src, None)?,
-            Prec::Quad => damped::<Quad, Pr, Rc<Lu>>(pr, z, &o, &mut src, None)?,
-            Prec::Octo => damped::<Octo, Pr, Rc<Lu>>(pr, z, &o, &mut src, None)?,
+            Prec::Double => damped::<Double, Pr, Rc<Lu>>(pr, z, &o, &mut src, None, &mut Hooks::default())?,
+            Prec::Quad => damped::<Quad, Pr, Rc<Lu>>(pr, z, &o, &mut src, None, &mut Hooks::default())?,
+            Prec::Octo => damped::<Octo, Pr, Rc<Lu>>(pr, z, &o, &mut src, None, &mut Hooks::default())?,
         };
         out.jacobians += src.formed;
         let (done, stop) = (rep.converged, rep.stop);
