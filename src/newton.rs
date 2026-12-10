@@ -9,7 +9,8 @@
 //! orders of magnitude takes the steps of its unscaled copy. The residual rule, halving while max |F| does not fall,
 //! is kept for comparison. Armijo's rule (Armijo, Pacific J. Math. 16 (1966) 1) halves until a merit of F, the 2-norm
 //! unless the caller gives one ([`Hooks`]), falls by the fraction `armijo` lambda of itself, and stops when no
-//! lambda passes.
+//! lambda passes. The trial's own correction rule (`Damping::Own`) halves until the Newton correction at the trial,
+//! with factors formed there, is smaller than the step's, and carries those factors into the next step.
 //!
 //! [`newton_with_hooks`] runs any of the rules with the caller's merit and an observer of each step taken, which can
 //! end the run (a stall test of the caller's own, its records of the steps).
@@ -56,6 +57,14 @@ pub enum Damping {
     /// (`Hooks::merit`, the 2-norm by default) is at most (1 - `armijo` lambda) times the merit at z; when none is,
     /// the loop stops with z unchanged ([`Stop::NoDecrease`])
     Armijo,
+    /// The trial's own correction: the first of lambda = 1, 1/2, ..., 2^-max_halvings whose Newton correction at the
+    /// trial, with the factors the source gives there (the trial's own Jacobian for fresh ones), is smaller than dz
+    /// in the max norm, or whose max |F| is at most `tol`; when none is, the loop stops with z unchanged
+    /// ([`Stop::Refused`]). Each trial costs a residual and a factorization, and the accepted one's factors and
+    /// correction serve the next step. It accepts a full step that raises max |F| by orders of magnitude where the
+    /// quadratic term lies along directions the next correction removes, and a step after which the Jacobian's weak
+    /// directions have turned, which the simplified correction with the old factors refuses.
+    Own,
 }
 
 /// The norm in which the correction rule measures its corrections (the module's documentation)
@@ -75,7 +84,8 @@ pub struct NewtonOpts {
     /// stop when max |F| is at most this
     pub tol: f64,
     /// with the correction rule, also stop after a full step whose simplified correction has a norm at most this (0:
-    /// off); unlike max |F| it does not depend on the rows' scaling, and with `Scaling::Iterates` it is relative
+    /// off); unlike max |F| it does not depend on the rows' scaling, and with `Scaling::Iterates` it is relative. With
+    /// the trial's own correction rule (`Damping::Own`), stop at an iterate whose correction has a max norm at most this
     pub tol_dz: f64,
     /// The floor rule: a full step (lambda 1) of max |dz| at most `floor_dz` that cuts max |F| by less than this
     /// factor, or that the damping refuses, ends the run unconverged at the precision's floor ([`Stop::Floor`]). 10 is
@@ -127,13 +137,13 @@ impl Default for NewtonOpts {
 pub enum Stop {
     /// max |F| at most `tol`
     Tol,
-    /// a full step's simplified correction at most `tol_dz`
+    /// a full step's simplified correction at most `tol_dz` (with `Damping::Own`, an iterate's correction)
     TolDz,
     /// The floor rule ([`NewtonOpts::floor_cut`]): a full step of max |dz| = `dz` cut max |F| by only `cut`. The step
     /// was taken when it lowered max |F| (cut > 1) and left out when the damping refused it. Max |F| at the end, the
     /// last of [`NewtonReport::fnorm`], is the floor reached, and [`NewtonReport::error_estimate`] the error there.
     Floor { cut: f64, dz: f64 },
-    /// the correction rule found no acceptable lambda above 2^-max_halvings
+    /// the correction rule, or the trial's own correction rule, found no acceptable lambda above 2^-max_halvings
     Refused,
     /// a residual that is not finite, at the row [`NewtonReport::non_finite_row`]
     NotFinite,
@@ -148,8 +158,9 @@ pub enum Stop {
 
 /// What [`newton`] did: max |F| before each step and at the end, each step's lambda, the correction rule's
 /// contraction theta = |dz_bar| / |dz| and simplified correction |dz_bar| = |J(z_k)^-1 F(z_(k+1))| (in the norm of
-/// [`NewtonOpts::scaling`]) for each step taken (both empty with the residual and Armijo rules), whether it converged,
-/// and why it stopped.
+/// [`NewtonOpts::scaling`]) for each step taken (both empty with the residual and Armijo rules; with the trial's own
+/// correction rule, `Damping::Own`, the new iterate's own correction in the max norm), whether it converged, and why
+/// it stopped.
 #[derive(Clone, Debug)]
 pub struct NewtonReport {
     pub fnorm: Vec<f64>,
@@ -725,6 +736,7 @@ pub(crate) fn damped<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
     match opts.damping {
         Damping::Correction => newton_correction::<P, Pr, F>(pr, z, opts, src, proj, hooks),
         Damping::Residual | Damping::Armijo => newton_residual::<P, Pr, F>(pr, z, opts, src, proj, hooks),
+        Damping::Own => newton_own::<P, Pr, F>(pr, z, opts, src, proj, hooks),
     }
 }
 
@@ -1152,6 +1164,139 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
     }
     rep.fnorm.push(fn0);
     rep.converged = fn0 <= opts.tol;
+    rep.stop = if rep.converged { Stop::Tol } else { Stop::MaxIter };
+    Ok(rep)
+}
+
+/// The trial's own correction (`Damping::Own`): from z with the correction dz, the trials z + lambda dz, lambda = 1,
+/// 1/2, ..., 2^-max_halvings, until one has a finite residual, factors the source forms there, and a finite correction
+/// smaller than dz in the max norm, or a max |F| at most `tol`. A trial whose residual is not finite, or whose factors
+/// fail (a singular or non-finite Jacobian), is refused. The accepted trial's factors and correction are the next
+/// step's, so a step costs a residual and a factorization per trial and no other solve. The report's `dz_bar` is
+/// each accepted trial's correction max |dz_t| (its error estimate) and `theta` that over max |dz|.
+///
+/// `tol_dz` (> 0) ends the run converged at an iterate whose correction's max |dz| is at most it ([`Stop::TolDz`]),
+/// before any trial: with factors that remove some directions (subspace::Deflated) that is where the rest is solved.
+/// The floor rule ([`NewtonOpts::floor_cut`]) ends the run at a full step of max |dz| at most `floor_dz` that cuts max
+/// |F| by less than `floor_cut` (the step taken), or that the rule refuses (no halvings follow).
+fn newton_own<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>>(
+    pr: &Pr,
+    z: &mut Vec<Vec<f64>>,
+    opts: &NewtonOpts,
+    src: &mut impl Source<P, F>,
+    proj: Option<Project>,
+    hooks: &mut Hooks<P>,
+) -> Result<NewtonReport, String> {
+    let lam_min = if opts.max_halvings > 1074 {
+        0.0
+    } else {
+        pow2(-(opts.max_halvings as i32))
+    };
+    let mut rep = NewtonReport::new();
+    let mut f = pr.residual(&parts(z), opts.par)?;
+    // the factors at z, whether they are fresh, and z's correction, from the trial that reached z
+    let mut at_z: Option<(F, bool, Vec<P::Scalar>)> = None;
+    while rep.scale.len() < opts.max_iter {
+        let fmax = max_abs::<P>(&f);
+        rep.fnorm.push(fmax);
+        if !fmax.is_finite() {
+            rep.stop = Stop::NotFinite;
+            rep.non_finite_row = first_non_finite::<P>(&f);
+            return Ok(rep);
+        }
+        if fmax <= opts.tol {
+            rep.converged = true;
+            rep.stop = Stop::Tol;
+            return Ok(rep);
+        }
+        let (_, fresh, dz) = match at_z.take() {
+            Some(a) => a,
+            None => {
+                let (lu, fresh) = src.get(&parts(z))?;
+                let dz = lu.try_solve_neg(&f)?;
+                (lu, fresh, dz)
+            }
+        };
+        let ndz = max_abs::<P>(&dz);
+        if opts.tol_dz > 0.0 && ndz <= opts.tol_dz {
+            rep.converged = true;
+            rep.stop = Stop::TolDz;
+            return Ok(rep);
+        }
+        let mut lam = 1.0;
+        let taken = loop {
+            if lam < lam_min || lam == 0.0 {
+                break None;
+            }
+            let mut zt = axpy::<P>(&parts(z), &dz, lam);
+            if let Some(p) = proj {
+                p(&mut zt)?;
+            }
+            let ft = pr.residual(&parts(&zt), opts.par)?;
+            let nft = max_abs::<P>(&ft);
+            // a failed factorization or solve at the trial refuses it
+            let own = if nft.is_finite() {
+                src.get(&parts(&zt))
+                    .and_then(|(lu, fr)| lu.try_solve_neg(&ft).map(|d| (lu, fr, d)))
+                    .ok()
+            } else {
+                None
+            };
+            if let Some((lu, fr, dzt)) = own {
+                let ndt = max_abs::<P>(&dzt);
+                if ndt.is_finite() && (ndt < ndz || nft <= opts.tol) {
+                    break Some((zt, ft, nft, lu, fr, dzt, ndt));
+                }
+            }
+            if lam == 1.0 && opts.floor_cut > 0.0 && ndz <= opts.floor_dz {
+                rep.fnorm.push(fmax);
+                rep.stop = Stop::Floor {
+                    cut: fmax / nft,
+                    dz: ndz,
+                };
+                return Ok(rep);
+            }
+            lam *= 0.5;
+        };
+        let Some((zt, ft, nft, lu, fr, dzt, ndt)) = taken else {
+            rep.fnorm.push(fmax);
+            rep.stop = Stop::Refused;
+            return Ok(rep);
+        };
+        rep.scale.push(lam);
+        rep.theta.push(ndt / ndz);
+        rep.dz_bar.push(ndt);
+        *z = zt;
+        f = ft;
+        at_z = Some((lu, fr, dzt));
+        let ev = StepEvent {
+            it: rep.scale.len() - 1,
+            fnorm: fmax,
+            fnorm_new: nft,
+            lam,
+            dz: &dz,
+            z,
+            f: &f,
+            fresh,
+        };
+        if !hooks.go_on(ev) {
+            rep.fnorm.push(nft);
+            rep.stop = Stop::Observer;
+            return Ok(rep);
+        }
+        if lam == 1.0 {
+            if let Some((cut, d)) = slow::<P>(opts, fmax, nft, &dz) {
+                if d <= opts.floor_dz {
+                    rep.fnorm.push(nft);
+                    rep.stop = Stop::Floor { cut, dz: d };
+                    return Ok(rep);
+                }
+            }
+        }
+    }
+    let fmax = max_abs::<P>(&f);
+    rep.fnorm.push(fmax);
+    rep.converged = fmax <= opts.tol;
     rep.stop = if rep.converged { Stop::Tol } else { Stop::MaxIter };
     Ok(rep)
 }

@@ -132,12 +132,12 @@ fn dd_run(rel: f64, o: &NewtonOpts) -> (multisolver::NewtonReport, usize, f64) {
     (rep, pr.residuals.get(), pr.error(&z))
 }
 
-/// The floor rule in double-double: pass, written before the first run, with either damping from 1e-3 off the root
-/// and tol 1e-60: the run stops at `Stop::Floor` within 8 steps, at max |F| <= 1e-29 with max |z - z*| <= 1e-30, and
-/// every step before the last cut max |F| by 10 or more.
+/// The floor rule in double-double: pass, written before the first run, with any of the dampings (the trial's own
+/// correction rule added with it) from 1e-3 off the root and tol 1e-60: the run stops at `Stop::Floor` within 8
+/// steps, at max |F| <= 1e-29 with max |z - z*| <= 1e-30, and every step before the last cut max |F| by 10 or more.
 #[test]
 fn newton_stops_at_the_double_double_floor() {
-    for damping in [Damping::Correction, Damping::Residual] {
+    for damping in [Damping::Correction, Damping::Residual, Damping::Own] {
         let (rep, nres, err) = dd_run(1e-3, &opts(1e-60, 10.0, damping));
         let f = *rep.fnorm.last().unwrap();
         println!(
@@ -157,10 +157,10 @@ fn newton_stops_at_the_double_double_floor() {
 }
 
 /// The control of `newton_stops_at_the_double_double_floor`: with the rule off (floor_cut 0) the run must end
-/// otherwise than at the floor and evaluate at least 5 residuals more, with either damping.
+/// otherwise than at the floor and evaluate at least 5 residuals more, with any of the dampings.
 #[test]
 fn floor_control_rule_off_runs_on() {
-    for damping in [Damping::Correction, Damping::Residual] {
+    for damping in [Damping::Correction, Damping::Residual, Damping::Own] {
         let (on, n_on, _) = dd_run(1e-3, &opts(1e-60, 10.0, damping));
         let (off, n_off, _) = dd_run(1e-3, &opts(1e-60, 0.0, damping));
         println!(
