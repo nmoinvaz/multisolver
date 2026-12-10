@@ -628,7 +628,7 @@ impl<P: Precision<Native>> Default for Hooks<'_, P> {
 
 impl<P: Precision<Native>> Hooks<'_, P> {
     /// the merit of f for Armijo's rule
-    fn merit(&self, f: &[P::Scalar]) -> f64 {
+    fn merit_of(&self, f: &[P::Scalar]) -> f64 {
         match self.merit {
             Some(m) => m(f),
             None => norm2::<P>(f),
@@ -976,7 +976,7 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
     let mut f = pr.residual(&parts(z), opts.par)?;
     let mut fn0 = max_abs::<P>(&f);
     // Armijo's merit at z, likewise
-    let mut m0 = if armijo { hooks.merit(&f) } else { f64::NAN };
+    let mut m0 = if armijo { hooks.merit_of(&f) } else { f64::NAN };
     let floor_on = opts.floor_cut > 0.0;
     for _ in 0..opts.max_iter {
         rep.fnorm.push(fn0);
@@ -1006,7 +1006,7 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
             ft = pr.residual(&parts(&zn), opts.par)?;
             fnn = max_abs::<P>(&ft);
             let fell = if armijo {
-                mt = hooks.merit(&ft);
+                mt = hooks.merit_of(&ft);
                 // a NaN merit fails the comparison
                 fnn.is_finite() && mt.is_finite() && mt <= (1.0 - opts.armijo * s) * m0
             } else {
