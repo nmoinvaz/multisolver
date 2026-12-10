@@ -85,6 +85,7 @@ pub mod newton;
 pub mod prec;
 pub mod predict;
 pub mod quasi;
+mod real;
 pub mod singularity;
 pub mod subspace;
 pub mod winding;

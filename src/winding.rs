@@ -18,6 +18,7 @@
 //! of the zeros inside minus that of the poles, on the samples, and a zero is refined by Muller's method (Muller, Math.
 //! Tables Aids Comput. 10 (1956) 208) on g normalized by its value at the latest point, so that it neither overflows
 //! nor underflows.
+use crate::real::{exp, hypot, sin_cos};
 
 /// a complex number (re, im) in f64
 pub type C64 = (f64, f64);
@@ -48,7 +49,7 @@ pub(crate) fn cdiv(a: C64, b: C64) -> C64 {
 }
 
 pub(crate) fn cabs(a: C64) -> f64 {
-    a.0.hypot(a.1)
+    hypot(a.0, a.1)
 }
 
 fn csqrt(a: C64) -> C64 {
@@ -140,7 +141,7 @@ impl Edge {
                 let h = l * (self.t[j + 1] - self.t[j]);
                 let s = wrap(self.val[j + 1].1 - self.val[j].1);
                 let d = if use_ln {
-                    (self.val[j + 1].0 - self.val[j].0).hypot(s)
+                    hypot(self.val[j + 1].0 - self.val[j].0, s)
                 } else {
                     s.abs()
                 };
@@ -483,8 +484,9 @@ pub fn muller<F: FnMut(C64) -> Result<(f64, f64), String>>(
         // g_i / g_2
         let g = |i: usize| -> C64 {
             let (dl, da) = (ls[i].0 - ls[2].0, ls[i].1 - ls[2].1);
-            let m = dl.exp();
-            (m * da.cos(), m * da.sin())
+            let m = exp(dl);
+            let (s, c) = sin_cos(da);
+            (m * c, m * s)
         };
         let (f0, f1, f2) = (g(0), g(1), (1.0, 0.0));
         let q = cdiv(csub(xs[2], xs[1]), csub(xs[1], xs[0]));
