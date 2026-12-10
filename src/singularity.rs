@@ -91,6 +91,13 @@ impl<P: Precision<Native>> std::ops::Sub for Cx<P> {
     }
 }
 
+impl<P: Precision<Native>> std::ops::Neg for Cx<P> {
+    type Output = Self;
+    fn neg(self) -> Self {
+        Cx::new(-self.re, -self.im)
+    }
+}
+
 impl<P: Precision<Native>> std::ops::Mul for Cx<P> {
     type Output = Self;
     fn mul(self, b: Self) -> Self {
@@ -853,6 +860,31 @@ mod tests {
         let mut r = r.to_vec();
         r[0] = r[0] + Cx::from_f64(eps, 0.0);
         r
+    }
+
+    /// -z is 0 - z bit for bit in every word of both parts, in double- and quad-double, on a z whose words are all
+    /// nonzero. Control: the conjugate, -z with the imaginary part's sign kept, differs from it.
+    #[test]
+    fn neg_is_zero_minus() {
+        fn bits<P: Precision<Native>>(z: Cx<P>) -> Vec<u64> {
+            (0..P::PARTS)
+                .flat_map(|q| [P::part(z.re, q).to_bits(), P::part(z.im, q).to_bits()])
+                .collect()
+        }
+        fn check<P: Precision<Native>>() {
+            let (z, name) = (
+                Cx::<P>::from_f64(1.0, -3.0) / Cx::from_f64(7.0, 0.5),
+                std::any::type_name::<P>(),
+            );
+            assert!(
+                bits(z).iter().all(|&w| f64::from_bits(w) != 0.0),
+                "{name}: a word of z is zero"
+            );
+            assert_eq!(bits(-z), bits(Cx::from_f64(0.0, 0.0) - z), "{name}");
+            assert_ne!(bits(Cx::<P>::new(-z.re, z.im)), bits(-z), "{name}");
+        }
+        check::<Double>();
+        check::<Quad>();
     }
 
     /// (x - 1)(x - 2)(x + 3)(x^2 + 1) = x^5 - 6 x^3 + 6 x^2 - 7 x + 6: its roots 1, 2, -3, +-i to 1e-25 in
