@@ -7,7 +7,12 @@
 //! monotonicity test |dz_bar| < (1 - lambda / 4) |dz|. lambda is predicted from the last step's contraction and
 //! corrected from the trial's. No scaling of the residual's rows changes these tests, so a problem whose rows differ by
 //! orders of magnitude takes the steps of its unscaled copy. The residual rule, halving while max |F| does not fall,
-//! is kept for comparison.
+//! is kept for comparison. Armijo's rule (Armijo, Pacific J. Math. 16 (1966) 1) halves until a merit of F, the 2-norm
+//! unless the caller gives one ([`Hooks`]), falls by the fraction `armijo` lambda of itself, and stops when no
+//! lambda passes.
+//!
+//! [`newton_with_hooks`] runs any of the rules with the caller's merit and an observer of each step taken, which can
+//! end the run (a stall test of the caller's own, its records of the steps).
 //!
 //! The corrections' norm is the 2-norm by default, in which the largest unknowns dominate. With
 //! [`Scaling::Iterates`] it is NLEQ-ERR's scaled norm |v| = (sum_i (v_i / w_i)^2 / n)^(1/2), the weights
@@ -47,6 +52,10 @@ pub enum Damping {
     Correction,
     /// halve the step while max |F| does not fall, at most `max_halvings` times, then take it
     Residual,
+    /// Armijo's rule: the first of lambda = 1, 1/2, ..., 2^-max_halvings whose residual is finite and whose merit
+    /// (`Hooks::merit`, the 2-norm by default) is at most (1 - `armijo` lambda) times the merit at z; when none is,
+    /// the loop stops with z unchanged ([`Stop::NoDecrease`])
+    Armijo,
 }
 
 /// The norm in which the correction rule measures its corrections (the module's documentation)
@@ -87,6 +96,8 @@ pub struct NewtonOpts {
     pub max_halvings: usize,
     /// the correction rule's first lambda (1 for a mildly nonlinear problem)
     pub lambda0: f64,
+    /// Armijo's rule's fraction of the merit a trial must remove per unit of lambda, in [0, 1) (default 1e-4)
+    pub armijo: f64,
     pub damping: Damping,
     /// the correction rule's norm of the corrections
     pub scaling: Scaling,
@@ -103,6 +114,7 @@ impl Default for NewtonOpts {
             max_iter: 20,
             max_halvings: 10,
             lambda0: 1.0,
+            armijo: 1e-4,
             damping: Damping::Correction,
             scaling: Scaling::None,
             par: true,
@@ -125,14 +137,19 @@ pub enum Stop {
     Refused,
     /// a residual that is not finite, at the row [`NewtonReport::non_finite_row`]
     NotFinite,
+    /// Armijo's rule found no lambda down to 2^-max_halvings that lowers the merit enough; z is the iterate the step
+    /// would have left
+    NoDecrease,
+    /// the observer ([`Hooks::observe`]) ended the run after a step, at the step's iterate
+    Observer,
     /// `max_iter` steps without another stop
     MaxIter,
 }
 
 /// What [`newton`] did: max |F| before each step and at the end, each step's lambda, the correction rule's
 /// contraction theta = |dz_bar| / |dz| and simplified correction |dz_bar| = |J(z_k)^-1 F(z_(k+1))| (in the norm of
-/// [`NewtonOpts::scaling`]) for each step taken (both empty with the residual rule), whether it converged, and why it
-/// stopped.
+/// [`NewtonOpts::scaling`]) for each step taken (both empty with the residual and Armijo rules), whether it converged,
+/// and why it stopped.
 #[derive(Clone, Debug)]
 pub struct NewtonReport {
     pub fnorm: Vec<f64>,
@@ -232,6 +249,10 @@ pub(crate) fn wnorm<P: Precision<Native>>(v: &[P::Scalar], w: Option<&[f64]>) ->
 pub(crate) fn check_opts(opts: &NewtonOpts) -> Result<(), String> {
     if !(opts.lambda0 > 0.0 && opts.lambda0 <= 1.0) {
         return Err(format!("newton: lambda0 must lie in (0, 1], not {}", opts.lambda0));
+    }
+    // NaN fails the test; 1 would ask a full step to remove the whole merit
+    if !(opts.armijo >= 0.0 && opts.armijo < 1.0) {
+        return Err(format!("newton: armijo must lie in [0, 1), not {}", opts.armijo));
     }
     // 0.5^1074 is the smallest positive f64; past it the minimum step length would be zero
     if opts.max_halvings > 1074 {
@@ -485,7 +506,7 @@ pub fn newton_chord<P: Precision<Native>, Pr: Problem<P> + ?Sized>(
         last: None,
         stale: false,
     };
-    damped::<P, Pr, Rc<Exact<P>>>(pr, z, opts, &mut src, None)
+    damped::<P, Pr, Rc<Exact<P>>>(pr, z, opts, &mut src, None, &mut Hooks::default())
 }
 
 /// The factors of [`newton_chord`]: those of `reuse`, formed at the first step and every `every` steps, and at once
@@ -538,7 +559,7 @@ pub fn newton_with<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
     factor: impl Fn(&[&[f64]]) -> Result<F, String>,
 ) -> Result<NewtonReport, String> {
     check_opts(opts)?;
-    damped::<P, Pr, F>(pr, z, opts, &mut Fresh(factor), None)
+    damped::<P, Pr, F>(pr, z, opts, &mut Fresh(factor), None, &mut Hooks::default())
 }
 
 /// A projection of the state onto a manifold the caller solves itself (P::PARTS part arrays, changed in place), such
@@ -558,7 +579,81 @@ pub fn newton_with_projection<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: 
     project: impl Fn(&mut Vec<Vec<f64>>) -> Result<(), String>,
 ) -> Result<NewtonReport, String> {
     check_opts(opts)?;
-    damped::<P, Pr, F>(pr, z, opts, &mut Fresh(factor), Some(&project))
+    damped::<P, Pr, F>(pr, z, opts, &mut Fresh(factor), Some(&project), &mut Hooks::default())
+}
+
+/// A step a damped loop took, as the observer sees it ([`Hooks::observe`])
+pub struct StepEvent<'a, P: Precision<Native>> {
+    /// the step's index among those taken, from 0
+    pub it: usize,
+    /// max |F| at the iterate the step left
+    pub fnorm: f64,
+    /// max |F| at the iterate it reached
+    pub fnorm_new: f64,
+    /// lambda: the step was lambda dz
+    pub lam: f64,
+    /// the full correction dz
+    pub dz: &'a [P::Scalar],
+    /// the iterate reached (P::PARTS part arrays) and its residual
+    pub z: &'a [Vec<f64>],
+    pub f: &'a [P::Scalar],
+    /// whether the step's factors were formed at the iterate it left
+    pub fresh: bool,
+}
+
+/// The merit of a residual for Armijo's rule ([`Hooks::merit`])
+pub type Merit<'a, P> = &'a dyn Fn(&[<P as Precision<Native>>::Scalar]) -> f64;
+
+/// An observer of the steps taken ([`Hooks::observe`]): true to go on
+pub type Observe<'a, P> = &'a mut dyn FnMut(&StepEvent<P>) -> bool;
+
+/// What the caller adds to a damped loop ([`newton_with_hooks`]); the default adds nothing
+pub struct Hooks<'a, P: Precision<Native>> {
+    /// the merit of a residual for Armijo's rule, the 2-norm when None. A trial whose residual is not finite fails
+    /// the rule whatever its merit.
+    pub merit: Option<Merit<'a, P>>,
+    /// called after each step taken, before the loop's own tests of the new iterate; false ends the run there
+    /// ([`Stop::Observer`])
+    pub observe: Option<Observe<'a, P>>,
+}
+
+impl<P: Precision<Native>> Default for Hooks<'_, P> {
+    fn default() -> Self {
+        Hooks {
+            merit: None,
+            observe: None,
+        }
+    }
+}
+
+impl<P: Precision<Native>> Hooks<'_, P> {
+    /// the merit of f for Armijo's rule
+    fn merit(&self, f: &[P::Scalar]) -> f64 {
+        match self.merit {
+            Some(m) => m(f),
+            None => norm2::<P>(f),
+        }
+    }
+
+    /// the observer's word on a step taken: true to go on (always, without an observer)
+    fn go_on(&mut self, ev: StepEvent<P>) -> bool {
+        match self.observe.as_mut() {
+            Some(o) => o(&ev),
+            None => true,
+        }
+    }
+}
+
+/// `newton_with` with the caller's hooks: the merit of Armijo's rule and an observer of each step taken
+pub fn newton_with_hooks<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>>(
+    pr: &Pr,
+    z: &mut Vec<Vec<f64>>,
+    opts: &NewtonOpts,
+    factor: impl Fn(&[&[f64]]) -> Result<F, String>,
+    mut hooks: Hooks<P>,
+) -> Result<NewtonReport, String> {
+    check_opts(opts)?;
+    damped::<P, Pr, F>(pr, z, opts, &mut Fresh(factor), None, &mut hooks)
 }
 
 /// b - a as scalars of P, a and b part arrays
@@ -594,20 +689,21 @@ impl<P: Precision<Native>, F: Factored<P>, G: Fn(&[&[f64]]) -> Result<F, String>
     fn stale(&mut self) {}
 }
 
-/// The damped loop of `opts.damping` with the factors of `src` and the projection `proj`
+/// The damped loop of `opts.damping` with the factors of `src`, the projection `proj` and the caller's hooks
 pub(crate) fn damped<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>>(
     pr: &Pr,
     z: &mut Vec<Vec<f64>>,
     opts: &NewtonOpts,
     src: &mut impl Source<P, F>,
     proj: Option<Project>,
+    hooks: &mut Hooks<P>,
 ) -> Result<NewtonReport, String> {
     if let Some(p) = proj {
         p(z)?;
     }
     match opts.damping {
-        Damping::Correction => newton_correction::<P, Pr, F>(pr, z, opts, src, proj),
-        Damping::Residual => newton_residual::<P, Pr, F>(pr, z, opts, src, proj),
+        Damping::Correction => newton_correction::<P, Pr, F>(pr, z, opts, src, proj, hooks),
+        Damping::Residual | Damping::Armijo => newton_residual::<P, Pr, F>(pr, z, opts, src, proj, hooks),
     }
 }
 
@@ -636,6 +732,7 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
     opts: &NewtonOpts,
     src: &mut impl Source<P, F>,
     proj: Option<Project>,
+    hooks: &mut Hooks<P>,
 ) -> Result<NewtonReport, String> {
     let mut rep = NewtonReport::new();
     let mut f = pr.residual(&parts(z), opts.par)?;
@@ -682,6 +779,24 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
         rep.dz_bar.push(t.nbar);
         zp = std::mem::replace(z, t.zt);
         f = t.ft;
+        if hooks.observe.is_some() {
+            let fnew = max_abs::<P>(&f);
+            let ev = StepEvent {
+                it: rep.scale.len() - 1,
+                fnorm: fmax,
+                fnorm_new: fnew,
+                lam: t.lam,
+                dz: &t.dz,
+                z,
+                f: &f,
+                fresh,
+            };
+            if !hooks.go_on(ev) {
+                rep.fnorm.push(fnew);
+                rep.stop = Stop::Observer;
+                return Ok(rep);
+            }
+        }
         if opts.tol_dz > 0.0 && t.lam == 1.0 && t.nbar <= opts.tol_dz {
             rep.fnorm.push(max_abs::<P>(&f));
             rep.converged = true;
@@ -839,23 +954,29 @@ pub(crate) fn correction_step<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: 
     }
 }
 
-/// The residual rule: steps halved while max |F| does not fall, at most `max_halvings` times, then taken.
+/// The residual rule: steps halved while max |F| does not fall, at most `max_halvings` times, then taken. Armijo's
+/// rule: steps halved until the merit falls enough (`Damping::Armijo`), and none taken when no halving passes.
 ///
 /// The floor rule ([`NewtonOpts::floor_cut`]) ends the loop at a full step of max |dz| at most `floor_dz` that gains
-/// too little, taken when it lowered max |F|. When it did not, the step is left out and no halvings follow. With factors
-/// not formed at the step's iterate the rule marks them stale instead, so the next step forms new ones, and a full
-/// step they leave without a fall is left out without halvings.
+/// too little, taken when it lowered max |F| (passed Armijo's test, with that rule). When it did not, the step is left
+/// out and no halvings follow. With factors not formed at the step's iterate the rule marks them stale instead, so the
+/// next step forms new ones, and a full step they leave without a fall is left out without halvings. Armijo's rule
+/// also retries with new factors a step whose old ones found no decrease.
 fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>>(
     pr: &Pr,
     z: &mut Vec<Vec<f64>>,
     opts: &NewtonOpts,
     src: &mut impl Source<P, F>,
     proj: Option<Project>,
+    hooks: &mut Hooks<P>,
 ) -> Result<NewtonReport, String> {
+    let armijo = opts.damping == Damping::Armijo;
     let mut rep = NewtonReport::new();
     // the residual at z, kept from the trial that reached z
     let mut f = pr.residual(&parts(z), opts.par)?;
     let mut fn0 = max_abs::<P>(&f);
+    // Armijo's merit at z, likewise
+    let mut m0 = if armijo { hooks.merit(&f) } else { f64::NAN };
     let floor_on = opts.floor_cut > 0.0;
     for _ in 0..opts.max_iter {
         rep.fnorm.push(fn0);
@@ -875,27 +996,35 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
         let full_only = floor_on && (!fresh || max_abs::<P>(&dz) <= opts.floor_dz);
         let mut s = 1.0;
         let (mut zn, mut ft, mut fnn);
+        let mut mt = f64::NAN;
         let mut h = 0;
-        loop {
+        let fell = loop {
             zn = axpy::<P>(&parts(z), &dz, s);
             if let Some(p) = proj {
                 p(&mut zn)?;
             }
             ft = pr.residual(&parts(&zn), opts.par)?;
             fnn = max_abs::<P>(&ft);
-            if fnn < fn0 || h == opts.max_halvings || full_only {
-                break;
+            let fell = if armijo {
+                mt = hooks.merit(&ft);
+                // a NaN merit fails the comparison
+                fnn.is_finite() && mt.is_finite() && mt <= (1.0 - opts.armijo * s) * m0
+            } else {
+                fnn < fn0
+            };
+            if fell || h == opts.max_halvings || full_only {
+                break fell;
             }
             s *= 0.5;
             h += 1;
-        }
-        if !fnn.is_finite() {
+        };
+        // Armijo's rule refuses a trial that is not finite; the residual rule would take it
+        if !armijo && !fnn.is_finite() {
             rep.fnorm.push(fnn);
             rep.stop = Stop::NotFinite;
             rep.non_finite_row = first_non_finite::<P>(&ft);
             return Ok(rep);
         }
-        let fell = fnn < fn0;
         let floor = if s == 1.0 {
             if fell {
                 slow::<P>(opts, fn0, fnn, &dz)
@@ -909,9 +1038,26 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
             if !fresh || dzmax <= opts.floor_dz {
                 if fell {
                     rep.scale.push(s);
+                    let fprev = fn0;
                     *z = zn;
                     f = ft;
                     fn0 = fnn;
+                    m0 = mt;
+                    let ev = StepEvent {
+                        it: rep.scale.len() - 1,
+                        fnorm: fprev,
+                        fnorm_new: fn0,
+                        lam: s,
+                        dz: &dz,
+                        z,
+                        f: &f,
+                        fresh,
+                    };
+                    if !hooks.go_on(ev) {
+                        rep.fnorm.push(fn0);
+                        rep.stop = Stop::Observer;
+                        return Ok(rep);
+                    }
                 }
                 if !fresh {
                     // old factors: the next step forms new ones (one entry of fnorm per step taken)
@@ -926,10 +1072,38 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
                 return Ok(rep);
             }
         }
+        if armijo && !fell {
+            if !fresh {
+                // old factors: the step again from z with new ones
+                src.stale();
+                rep.fnorm.pop();
+                continue;
+            }
+            rep.fnorm.push(fn0);
+            rep.stop = Stop::NoDecrease;
+            return Ok(rep);
+        }
         rep.scale.push(s);
+        let fprev = fn0;
         *z = zn;
         f = ft;
         fn0 = fnn;
+        m0 = mt;
+        let ev = StepEvent {
+            it: rep.scale.len() - 1,
+            fnorm: fprev,
+            fnorm_new: fn0,
+            lam: s,
+            dz: &dz,
+            z,
+            f: &f,
+            fresh,
+        };
+        if !hooks.go_on(ev) {
+            rep.fnorm.push(fn0);
+            rep.stop = Stop::Observer;
+            return Ok(rep);
+        }
     }
     rep.fnorm.push(fn0);
     rep.converged = fn0 <= opts.tol;
