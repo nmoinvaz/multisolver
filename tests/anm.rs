@@ -1,9 +1,9 @@
 //! The asymptotic numerical method on a planted branch: a cyclic system whose root is a quadratic polynomial in the
 //! parameter. The crate multishoot tests it on a multiple-shooting eigenproblem.
 
-use multisolver::anm::{series, series_with, Branch};
+use multisolver::anm::{series, series_given, series_with, Branch};
 use multisolver::multidouble::linalg::ld_for;
-use multisolver::newton::{lowered, Lower};
+use multisolver::newton::{exact, lowered, Lower};
 use multisolver::prec::{nan_max, parts};
 use multisolver::{Double, JetOrders, Jvp, Native, Precision, Problem, Quad, Recompute, ResidualJet, DD};
 
@@ -377,4 +377,68 @@ fn anm_with_lowered_factors_reaches_the_precision() {
         );
         assert_eq!(poly_checks(e, 1e-60, 1e-59), want, "{name}");
     }
+}
+
+/// The series of order 8 at the root of the polynomial branch with z_1 given, refined once per order as
+/// `poly_branch`'s
+fn poly_branch_given<P: Precision<Native>>(z1: &[Vec<f64>]) -> Branch<P> {
+    let pr = Poly::<P>::new(false);
+    let z0 = pr.root();
+    series_given::<P, _, _>(&pr, &parts(&z0), &parts(z1), 8, 1, false, |z| {
+        exact::<P, _>(&pr, z, false)
+    })
+    .unwrap()
+}
+
+/// Pass, written before the first run: with z_1 given as the planted branch's own, b + 2 c lam0 formed in the
+/// precision, the series passes `anm_reproduces_a_polynomial_branch`'s checks (double-double: z_1, z_2 and z(0.3) to
+/// 1e-29, the higher orders below 1e-28; quad-double: 1e-60 and 1e-59), and the given z_1's residual entry is below
+/// 1e-28 (1e-59); given the z_1 that `series` solves, the series is `series`' bit for bit at every order, residual
+/// entries included. The control: z_1 given with its first entry moved by 1e-12 relative fails the checks of z_1, z_2
+/// and z(0.3) (z_2 follows the wrong z_1 through the cubic), and its residual entry is near 1e-12.
+#[test]
+fn anm_takes_a_given_first_order() {
+    fn run<P: Precision<Native>>(name: &str, tol: f64, tol_high: f64) {
+        let truth = Poly::<P>::new(false);
+        let w1: Vec<P::Scalar> = (0..N).map(|i| truth.w(i, 2)[1]).collect();
+        let planted = poly_branch_given::<P>(&to_parts::<P>(&w1));
+        let e = poly_errors(&planted);
+        let base = poly_branch::<P>(false, false);
+        let same = poly_branch_given::<P>(&to_parts::<P>(&base.z[1]));
+        let diff: Vec<usize> = base
+            .z
+            .iter()
+            .zip(&same.z)
+            .map(|(x, y)| bits_differ::<P>(x, y))
+            .collect();
+        let res_same = base
+            .residual
+            .iter()
+            .zip(&same.residual)
+            .all(|(a, b)| a.to_bits() == b.to_bits());
+        let mut moved = w1.clone();
+        moved[0] = moved[0] * s::<P>(1.0 + 1e-12);
+        let wrong = poly_branch_given::<P>(&to_parts::<P>(&moved));
+        let ew = poly_errors(&wrong);
+        println!(
+            "{name}: planted z_1 {:.3e}, z_2 {:.3e}, z_3..z_8 {:.3e}, z(0.3) {:.3e}, residual of z_1 {:.3e}; \
+             series' z_1: differing entries per order {diff:?}, residuals the same {res_same}; control z_1 {:.3e}, \
+             z_2 {:.3e}, z(0.3) {:.3e}, residual of z_1 {:.3e}",
+            e[0], e[1], e[2], e[3], planted.residual[0], ew[0], ew[1], ew[3], wrong.residual[0]
+        );
+        assert_eq!(poly_checks(e, tol, tol_high), [true; 4], "{name}: planted z_1");
+        assert!(planted.residual[0] <= tol_high, "{name}: planted z_1's residual entry");
+        assert!(
+            diff.iter().all(|&n| n == 0) && res_same,
+            "{name}: series' own z_1 changed the series"
+        );
+        let c = poly_checks(ew, tol, tol_high);
+        assert!(!c[0] && !c[1] && !c[3], "{name}: control did not fire");
+        assert!(
+            wrong.residual[0] > 1e-14,
+            "{name}: control's residual entry did not show it"
+        );
+    }
+    run::<Double>("double-double", 1e-29, 1e-28);
+    run::<Quad>("quad-double", 1e-60, 1e-59);
 }

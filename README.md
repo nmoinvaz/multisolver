@@ -48,7 +48,7 @@ In octo-double, the Newton matrix factored in double-double reaches the same acc
 
 | Module | What it does |
 |---|---|
-| `anm` | the asymptotic numerical method: the Taylor series of a solution branch in the problem's parameter, and its radius, and its chained steps, each within Cochelin's bound and corrected by Newton's method, with the step control of a continuation |
+| `anm` | the asymptotic numerical method: the Taylor series of a solution branch in the problem's parameter (its first order solved or given by the caller), and its radius, and its chained steps, each within Cochelin's bound and corrected by Newton's method, with the step control of a continuation |
 | `predict` | continuation predictors: Lagrange extrapolation, the cubic Hermite, and the exact tangent |
 | `arclength` | pseudo-arclength continuation through folds: the bordered corrector, step control by the corrector's contraction, fold detection by the tangent's sign, and the fold's location |
 | `singularity` | the nearest singularities of a series from its coefficients: Pade poles that recur across the approximants' orders, the root test's radius, the ratio method of Domb and Sykes, and a recurrence for a conjugate pair, the exponent that tells a square-root point from a pole (ratio fit and Dlog Pade), and quadratic Pade approximants that continue a branch onto its mirror sheet |

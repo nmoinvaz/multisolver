@@ -4,8 +4,9 @@
 //!
 //! Order k of F(z(h), p0 + h) is J z_k plus what the lower orders give, with J the Jacobian at z_0, so each
 //! coefficient solves J z_k = -F_k, where F_k is order k of the residual's series with z_k left out, taken one order
-//! at a time from the problem's [`ResidualJet::jet_orders`]. One factorization of J serves every order. With `refine` > 0 each solve is refined by the exact
-//! products J x ([`Jvp`]): the residual b - J x, solved with the same factors, corrects x.
+//! at a time from the problem's [`ResidualJet::jet_orders`]. One factorization of J serves every order. With
+//! `refine` > 0 each solve is refined by the exact products J x ([`Jvp`]): the residual b - J x, solved with the same
+//! factors, corrects x. [`series_given`] takes z_1 from the caller instead of solving it.
 //!
 //! The series is valid up to about [`Branch::radius`], Cochelin's estimate (delta |z_1| / |z_N|)^(1 / (N - 1)), where
 //! the last term would be delta times the first. [`chain`] continues a branch by such steps, each corrected by
@@ -56,6 +57,43 @@ pub fn series_with<P: Precision<Native>, Pr: ResidualJet<P> + Jvp<P> + ?Sized, F
     par: bool,
     factor: impl FnOnce(&[&[f64]]) -> Result<F, String>,
 ) -> Result<Branch<P>, String> {
+    branch::<P, Pr, F>(pr, z0, None, order, refine, par, factor)
+}
+
+/// `series_with` with z_1 given (P::PARTS part arrays, as z0) in place of its solve, such as a tangent the caller
+/// fixes by conditions of its own: the orders from 2 on are solved as `series_with` solves them, from the residual's
+/// series with that z_1. The given z_1 is not refined; its residual entry is |J z_1 + F_1| / |F_1| all the same (NaN
+/// without refinement, as every order's), which measures how far it is from the solve's. Given the z_1 that
+/// `series_with` solves, the series is `series_with`'s, bit for bit.
+pub fn series_given<P: Precision<Native>, Pr: ResidualJet<P> + Jvp<P> + ?Sized, F: Factored<P>>(
+    pr: &Pr,
+    z0: &[&[f64]],
+    z1: &[&[f64]],
+    order: usize,
+    refine: usize,
+    par: bool,
+    factor: impl FnOnce(&[&[f64]]) -> Result<F, String>,
+) -> Result<Branch<P>, String> {
+    if z1.len() != z0.len() || z1.iter().any(|p| p.len() != pr.len()) {
+        return Err(format!(
+            "series_given: z_1 must have z0's {} part arrays of length {}",
+            z0.len(),
+            pr.len()
+        ));
+    }
+    branch::<P, Pr, F>(pr, z0, Some(z1), order, refine, par, factor)
+}
+
+/// The series of `series_with`, its order 1 taken from `z1` when one is given
+fn branch<P: Precision<Native>, Pr: ResidualJet<P> + Jvp<P> + ?Sized, F: Factored<P>>(
+    pr: &Pr,
+    z0: &[&[f64]],
+    z1: Option<&[&[f64]]>,
+    order: usize,
+    refine: usize,
+    par: bool,
+    factor: impl FnOnce(&[&[f64]]) -> Result<F, String>,
+) -> Result<Branch<P>, String> {
     let lu = factor(z0)?;
     // M^-1 v, as the factors' -M^-1 of -v (negation is exact)
     let solve = |v: &[P::Scalar]| -> Result<Vec<P::Scalar>, String> {
@@ -69,18 +107,26 @@ pub fn series_with<P: Precision<Native>, Pr: ResidualJet<P> + Jvp<P> + ?Sized, F
             .collect()],
         residual: Vec::new(),
     };
-    for _ in 1..=order {
+    for k in 1..=order {
         let f = orders.next(&parts(&last), par)?;
         let b: Vec<P::Scalar> = f.iter().map(|&v| -v).collect();
-        let mut x = solve(&b)?;
         let resid = |x: &[P::Scalar]| -> Result<Vec<P::Scalar>, String> {
             let jx = pr.jvp(z0, &parts(&to_parts::<P>(x)), par)?;
             Ok(b.iter().zip(&jx).map(|(&bi, &ji)| bi - ji).collect())
         };
-        for _ in 0..refine {
-            let r = solve(&resid(&x)?)?;
-            x.iter_mut().zip(&r).for_each(|(xi, &ri)| *xi = *xi + ri);
-        }
+        let x = match z1 {
+            Some(g) if k == 1 => (0..pr.len())
+                .map(|i| P::from_raw(&g.iter().map(|p| p[i]).collect::<Vec<_>>()))
+                .collect(),
+            _ => {
+                let mut x = solve(&b)?;
+                for _ in 0..refine {
+                    let r = solve(&resid(&x)?)?;
+                    x.iter_mut().zip(&r).for_each(|(xi, &ri)| *xi = *xi + ri);
+                }
+                x
+            }
+        };
         let nb = max_abs::<P>(&b);
         br.residual.push(if refine > 0 {
             max_abs::<P>(&resid(&x)?) / if nb.is_nan() { nb } else { nb.max(f64::MIN_POSITIVE) }
