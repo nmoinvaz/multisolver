@@ -656,6 +656,20 @@ pub fn newton_with_hooks<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Facto
     damped::<P, Pr, F>(pr, z, opts, &mut Fresh(factor), None, &mut hooks)
 }
 
+/// `newton_with_hooks` with the caller's source of factors: each step takes the factors of `src.get`, and a step
+/// whose factors were not fresh and gained too little is taken again from z with the next ones (the [`Source`]
+/// contract). The step's [`StepEvent::fresh`] tells the observer which factors it took.
+pub fn newton_with_source<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>>(
+    pr: &Pr,
+    z: &mut Vec<Vec<f64>>,
+    opts: &NewtonOpts,
+    src: &mut impl Source<P, F>,
+    mut hooks: Hooks<P>,
+) -> Result<NewtonReport, String> {
+    check_opts(opts)?;
+    damped::<P, Pr, F>(pr, z, opts, src, None, &mut hooks)
+}
+
 /// b - a as scalars of P, a and b part arrays
 fn displacement<P: Precision<Native>>(b: &[Vec<f64>], a: &[Vec<f64>]) -> Vec<P::Scalar> {
     let mut x = vec![0.0; P::PARTS];
@@ -671,8 +685,12 @@ fn displacement<P: Precision<Native>>(b: &[Vec<f64>], a: &[Vec<f64>]) -> Vec<P::
         .collect()
 }
 
-/// The factors a damped loop takes at each step, and whether they were formed at the step's iterate (fresh)
-pub(crate) trait Source<P: Precision<Native>, F: Factored<P>> {
+/// The factors a damped loop takes at each step, and whether they were formed at the step's iterate (fresh). Factors
+/// that are not fresh may be any approximation of the Jacobian at z: kept from an earlier step, or formed at z more
+/// cheaply. Where a step with them gains too little (no decrease with Armijo's rule, or the floor rule's test), the
+/// loop calls `stale` and takes the step again from z with the factors of the next `get`, and that retry does not
+/// count against `max_iter` ([`newton_with_source`]).
+pub trait Source<P: Precision<Native>, F: Factored<P>> {
     /// the factors for the step at z
     fn get(&mut self, z: &[&[f64]]) -> Result<(F, bool), String>;
     /// the factors in hand gained too little: the next `get` forms new ones
