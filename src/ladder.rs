@@ -17,9 +17,14 @@
 //! chord step that cuts max |F| by less than `floor_cut`, or that the damping refuses, has new factors formed for the
 //! next step instead of ending the stage. Only a step with factors formed at its own iterate stops a stage at the
 //! floor.
+//!
+//! [`newton_ladder_with`] adds the caller's factors for any stage, in place of the ones the stage forms (factors with
+//! some directions removed, factors kept by the caller's own solver), and an observer of every step, whose false ends
+//! the stage it is in, so that the next stage continues from there (a phase switched by a stall test of the caller's).
 use crate::newton::{
-    check_opts, damped, Factored, FactorsIn, Hooks, Lower, Lowered, NewtonOpts, NewtonReport, Source, Stop,
+    check_opts, damped, Factored, FactorsIn, Hooks, Lower, Lowered, NewtonOpts, NewtonReport, Source, StepEvent, Stop,
 };
+use crate::prec::max_abs;
 use crate::Problem;
 use multidouble::precision::{Double, Octo, Precision, Quad};
 use multidouble::simd::Native;
@@ -120,20 +125,84 @@ pub struct LadderReport {
     pub converged: bool,
 }
 
-/// the factors of one stage
-enum Lu {
+/// the factors of one stage: its own, or the caller's (`newton_ladder_with`)
+enum Lu<C> {
     Low(Lowered),
     Quad(FactorsIn<Quad>),
     // boxed, as an octo-double LU (multidouble's ODMixedLu) is several times the others' size
     Octo(Box<FactorsIn<Octo>>),
+    Caller(C),
 }
 
-impl<P: Precision<Native>> Factored<P> for Lu {
+impl<P: Precision<Native>, C: Factored<P>> Factored<P> for Lu<C> {
     fn solve_neg(&self, r: &[P::Scalar]) -> Vec<P::Scalar> {
         match self {
             Lu::Low(l) => Factored::<P>::solve_neg(l, r),
             Lu::Quad(f) => Factored::<P>::solve_neg(f, r),
             Lu::Octo(f) => Factored::<P>::solve_neg(&**f, r),
+            Lu::Caller(c) => c.solve_neg(r),
+        }
+    }
+    fn try_solve_neg(&self, r: &[P::Scalar]) -> Result<Vec<P::Scalar>, String> {
+        match self {
+            Lu::Caller(c) => c.try_solve_neg(r),
+            _ => Ok(Factored::<P>::solve_neg(self, r)),
+        }
+    }
+}
+
+/// The factors of no caller: [`newton_ladder`]'s, which has none to give
+pub enum NoFactors {}
+
+impl<P: Precision<Native>> Factored<P> for NoFactors {
+    fn solve_neg(&self, _: &[P::Scalar]) -> Vec<P::Scalar> {
+        match *self {}
+    }
+}
+
+/// A step a stage of [`newton_ladder_with`] took, as the caller's observer sees it
+pub struct LadderStep<'a> {
+    /// the stage's index in the ladder's stages
+    pub stage: usize,
+    /// the step's index among those the stage took, from 0
+    pub it: usize,
+    /// max |F| at the iterate the step left
+    pub fnorm: f64,
+    /// max |F| at the iterate it reached
+    pub fnorm_new: f64,
+    /// lambda: the step was lambda dz
+    pub lam: f64,
+    /// max |dz| of the full correction dz (its leading parts)
+    pub dz: f64,
+    /// the iterate reached, the stage's parts
+    pub z: &'a [Vec<f64>],
+    /// whether the step's factors were formed at the iterate it left
+    pub fresh: bool,
+}
+
+/// The caller's factors of stage s at z ([`LadderHooks::factors`]): Some((factors, fresh)) to take them, None for the
+/// stage's own
+pub type StageFactors<'a, C> = &'a mut dyn FnMut(usize, &[&[f64]]) -> Result<Option<(C, bool)>, String>;
+
+/// The caller's observer of a ladder's steps ([`LadderHooks::observe`]): true to go on
+pub type LadderObserve<'a> = &'a mut dyn FnMut(&LadderStep) -> bool;
+
+/// What the caller adds to [`newton_ladder_with`]; the default adds nothing
+pub struct LadderHooks<'a, C> {
+    /// the caller's factors for stage s (its index) at z, with whether they were formed there, or None for the
+    /// factors the stage forms itself; asked wherever the stage would form its own, so a chord stage keeps them as it
+    /// keeps its own
+    pub factors: Option<StageFactors<'a, C>>,
+    /// called after each step taken; false ends the stage there ([`Stop::Observer`]), and the next stage continues
+    /// from its iterate
+    pub observe: Option<LadderObserve<'a>>,
+}
+
+impl<C> Default for LadderHooks<'_, C> {
+    fn default() -> Self {
+        LadderHooks {
+            factors: None,
+            observe: None,
         }
     }
 }
@@ -146,22 +215,31 @@ fn lead(z: &[&[f64]], k: usize) -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// The factors of a stage: formed at the step's iterate, or with `chord` the ones in hand until they go stale
-struct Kept<'a, Pr: ?Sized> {
+/// The factors of a stage: formed at the step's iterate, or with `chord` the ones in hand until they go stale; the
+/// caller's where it gives them (stage `index`)
+struct Kept<'a, 'h, Pr: ?Sized, C> {
     pr: &'a Pr,
     st: Stage,
+    index: usize,
     par: bool,
-    kept: &'a mut Option<Rc<Lu>>,
+    kept: &'a mut Option<Rc<Lu<C>>>,
     stale: bool,
     formed: usize,
+    caller: Option<&'a mut StageFactors<'h, C>>,
 }
 
-impl<Pr> Kept<'_, Pr>
+impl<Pr, C> Kept<'_, '_, Pr, C>
 where
     Pr: Problem<Double> + Problem<Quad> + Problem<Octo> + ?Sized,
 {
-    /// the Jacobian at z in the stage's precision, factored in its solve's
-    fn form(&self, z: &[&[f64]]) -> Result<Lu, String> {
+    /// the caller's factors at z and whether they are fresh, or the Jacobian at z in the stage's precision, factored
+    /// in its solve's
+    fn form(&mut self, z: &[&[f64]]) -> Result<(Lu<C>, bool), String> {
+        if let Some(f) = self.caller.as_mut() {
+            if let Some((c, fresh)) = f(self.index, z)? {
+                return Ok((Lu::Caller(c), fresh));
+            }
+        }
         let zj = lead(z, self.st.jac.parts());
         let zj: Vec<&[f64]> = zj.iter().map(Vec::as_slice).collect();
         let (c, ld) = match self.st.jac {
@@ -170,36 +248,72 @@ where
             Prec::Octo => Problem::<Octo>::jacobian(self.pr, &zj, self.par)?,
         };
         let n = Problem::<Double>::len(self.pr);
-        Ok(match self.st.solve {
+        let lu = match self.st.solve {
             Solve::F64 => Lu::Low(Lowered::factor(n, ld, c, Lower::F64, self.par)?),
             Solve::Double => Lu::Low(Lowered::factor(n, ld, c, Lower::Double, self.par)?),
             Solve::Quad => Lu::Quad(FactorsIn::factor(n, ld, c, self.par)?),
             Solve::Octo => Lu::Octo(Box::new(FactorsIn::factor(n, ld, c, self.par)?)),
-        })
+        };
+        Ok((lu, true))
     }
 }
 
-impl<P: Precision<Native>, Pr> Source<P, Rc<Lu>> for Kept<'_, Pr>
+impl<P: Precision<Native>, Pr, C: Factored<P>> Source<P, Rc<Lu<C>>> for Kept<'_, '_, Pr, C>
 where
     Pr: Problem<Double> + Problem<Quad> + Problem<Octo> + ?Sized,
 {
-    fn get(&mut self, z: &[&[f64]]) -> Result<(Rc<Lu>, bool), String> {
+    fn get(&mut self, z: &[&[f64]]) -> Result<(Rc<Lu<C>>, bool), String> {
         if self.st.chord && !self.stale {
             if let Some(f) = self.kept.as_ref() {
                 return Ok((f.clone(), false));
             }
         }
-        let f = Rc::new(self.form(z)?);
+        let (lu, fresh) = self.form(z)?;
+        let f = Rc::new(lu);
         *self.kept = Some(f.clone());
         self.stale = false;
         self.formed += 1;
-        Ok((f, true))
+        Ok((f, fresh))
     }
     fn stale(&mut self) {
         // the factors in hand are dropped, so that a later stage forms its own too
         self.stale = true;
         *self.kept = None;
     }
+}
+
+/// One stage's damped loop in P, the caller's observer (if any) told of each step as a [`LadderStep`]
+fn stage<P: Precision<Native>, Pr, C: Factored<P>>(
+    pr: &Pr,
+    z: &mut Vec<Vec<f64>>,
+    o: &NewtonOpts,
+    src: &mut Kept<'_, '_, Pr, C>,
+    index: usize,
+    watch: Option<&mut LadderObserve<'_>>,
+) -> Result<NewtonReport, String>
+where
+    Pr: Problem<P> + Problem<Double> + Problem<Quad> + Problem<Octo> + ?Sized,
+{
+    let Some(w) = watch else {
+        return damped::<P, Pr, Rc<Lu<C>>>(pr, z, o, src, None, &mut Hooks::default());
+    };
+    let mut obs = |ev: &StepEvent<P>| {
+        w(&LadderStep {
+            stage: index,
+            it: ev.it,
+            fnorm: ev.fnorm,
+            fnorm_new: ev.fnorm_new,
+            lam: ev.lam,
+            dz: max_abs::<P>(ev.dz),
+            z: ev.z,
+            fresh: ev.fresh,
+        })
+    };
+    let mut hooks = Hooks {
+        merit: None,
+        observe: Some(&mut obs),
+    };
+    damped::<P, Pr, Rc<Lu<C>>>(pr, z, o, src, None, &mut hooks)
 }
 
 /// z with k parts: zero parts added, or the leading k kept (the state rounded to the stage's precision)
@@ -223,17 +337,36 @@ pub fn newton_ladder<Pr>(
 where
     Pr: Problem<Double> + Problem<Quad> + Problem<Octo> + ?Sized,
 {
+    newton_ladder_with::<Pr, NoFactors>(pr, z, stages, opts, LadderHooks::default())
+}
+
+/// `newton_ladder` with the caller's hooks ([`LadderHooks`]): its factors for any stage, which `factors` gives where
+/// the stage would form its own (a stage it gives None takes its own Jacobian and solve), and its observer of every
+/// step, whose false ends the stage it is in. A stage the observer ends hands its state to the next, as any stage
+/// that does not converge. With no hooks it is `newton_ladder`, bit for bit, and with the caller's factors equal to
+/// the stage's own, likewise.
+pub fn newton_ladder_with<Pr, C>(
+    pr: &Pr,
+    z: &mut Vec<Vec<f64>>,
+    stages: &[Stage],
+    opts: &NewtonOpts,
+    mut hooks: LadderHooks<C>,
+) -> Result<LadderReport, String>
+where
+    Pr: Problem<Double> + Problem<Quad> + Problem<Octo> + ?Sized,
+    C: Factored<Double> + Factored<Quad> + Factored<Octo>,
+{
     check_opts(opts)?;
     if stages.is_empty() || z.is_empty() {
         return Err("newton_ladder: no stages or no state".into());
     }
-    let mut kept: Option<Rc<Lu>> = None;
+    let mut kept: Option<Rc<Lu<C>>> = None;
     let mut out = LadderReport {
         stages: Vec::new(),
         jacobians: 0,
         converged: false,
     };
-    for &st in stages {
+    for (index, &st) in stages.iter().enumerate() {
         resize(z, st.res.parts());
         let o = NewtonOpts {
             max_iter: st.max_iter,
@@ -242,15 +375,18 @@ where
         let mut src = Kept {
             pr,
             st,
+            index,
             par: opts.par,
             kept: &mut kept,
             stale: false,
             formed: 0,
+            caller: hooks.factors.as_mut(),
         };
+        let watch = hooks.observe.as_mut();
         let rep = match st.res {
-            Prec::Double => damped::<Double, Pr, Rc<Lu>>(pr, z, &o, &mut src, None, &mut Hooks::default())?,
-            Prec::Quad => damped::<Quad, Pr, Rc<Lu>>(pr, z, &o, &mut src, None, &mut Hooks::default())?,
-            Prec::Octo => damped::<Octo, Pr, Rc<Lu>>(pr, z, &o, &mut src, None, &mut Hooks::default())?,
+            Prec::Double => stage::<Double, Pr, C>(pr, z, &o, &mut src, index, watch)?,
+            Prec::Quad => stage::<Quad, Pr, C>(pr, z, &o, &mut src, index, watch)?,
+            Prec::Octo => stage::<Octo, Pr, C>(pr, z, &o, &mut src, index, watch)?,
         };
         out.jacobians += src.formed;
         let (done, stop) = (rep.converged, rep.stop);
@@ -306,25 +442,29 @@ mod tests {
         let z = [vec![1.5], vec![0.0]];
         let zr: Vec<&[f64]> = z.iter().map(Vec::as_slice).collect();
         let mut kept = None;
-        let mut first = Kept {
+        let mut first = Kept::<_, NoFactors> {
             pr: &pr,
             st,
+            index: 0,
             par: false,
             kept: &mut kept,
             stale: false,
             formed: 0,
+            caller: None,
         };
-        let _ = Source::<Double, Rc<Lu>>::get(&mut first, &zr).unwrap();
-        Source::<Double, Rc<Lu>>::stale(&mut first);
-        let mut next = Kept {
+        let _ = Source::<Double, Rc<Lu<NoFactors>>>::get(&mut first, &zr).unwrap();
+        Source::<Double, Rc<Lu<NoFactors>>>::stale(&mut first);
+        let mut next = Kept::<_, NoFactors> {
             pr: &pr,
             st,
+            index: 1,
             par: false,
             kept: &mut kept,
             stale: false,
             formed: 0,
+            caller: None,
         };
-        let (_, fresh) = Source::<Double, Rc<Lu>>::get(&mut next, &zr).unwrap();
+        let (_, fresh) = Source::<Double, Rc<Lu<NoFactors>>>::get(&mut next, &zr).unwrap();
         assert!(
             fresh && next.formed == 1 && pr.0.get() == 2,
             "the stale factors were handed on"
