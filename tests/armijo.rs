@@ -2,13 +2,16 @@
 //! each step taken), on planted problems: F_i(z) = z_i^3 + z_i - c_i, increasing, so that |F|^2 has no minimum but
 //! the root, whose first Newton step from 0 overshoots to z_i = c_i, and F_i(z) = z_i^2 + 1, which has no real root.
 use multisolver::multidouble::linalg::ld_for;
-use multisolver::newton::{exact, newton, newton_with_hooks, Damping, Factored, Hooks, NewtonOpts, StepEvent, Stop};
+use multisolver::newton::{
+    exact, newton, newton_chord, newton_with_hooks, Damping, Factored, Hooks, NewtonOpts, StepEvent, Stop,
+};
 use multisolver::prec::{max_abs, parts};
 use multisolver::{Double, Native, Precision, Problem, DD};
 
-/// F_i(z) = z_i^3 + z_i - c_i (cubic) or z_i^2 + c_i (square), decoupled, so that the Jacobian is diagonal
+/// F_i(z) = z_i^3 + b z_i - c_i (cubic) or z_i^2 + c_i (square), decoupled, so that the Jacobian is diagonal
 struct Planted {
     c: Vec<f64>,
+    b: f64,
     cubic: bool,
 }
 
@@ -28,7 +31,7 @@ impl Problem<Double> for Planted {
             .zip(&self.c)
             .map(|(&x, &c)| {
                 if self.cubic {
-                    x * x * x + x - DD::from_f64(c)
+                    x * x * x + DD::from_f64(self.b) * x - DD::from_f64(c)
                 } else {
                     x * x + DD::from_f64(c)
                 }
@@ -42,7 +45,7 @@ impl Problem<Double> for Planted {
         let mut c = vec![vec![0.0; ld * n]; 2];
         for (i, &x) in z.iter().enumerate() {
             let d = if self.cubic {
-                DD::from_f64(3.0) * x * x + DD::from_f64(1.0)
+                DD::from_f64(3.0) * x * x + DD::from_f64(self.b)
             } else {
                 DD::from_f64(2.0) * x
             };
@@ -56,6 +59,7 @@ impl Problem<Double> for Planted {
 fn cubic() -> Planted {
     Planted {
         c: vec![100.0, 50.0, 10.0],
+        b: 1.0,
         cubic: true,
     }
 }
@@ -170,6 +174,7 @@ fn armijo_matches_its_reference() {
 fn armijo_stops_without_decrease() {
     let pr = Planted {
         c: vec![1.0, 1.0],
+        b: 0.0,
         cubic: false,
     };
     let start = vec![vec![1e-3; 2], vec![0.0; 2]];
@@ -251,6 +256,39 @@ fn observer_sees_each_step() {
             "{damping:?}: control: one step reached the end"
         );
     }
+}
+
+/// A step retried with new factors counts once against max_iter: pass, written before the first run, on F(x) = x^3 -
+/// 2x + 2 from x = 0 by the chord method (factors formed every second step) with Armijo's rule and max_iter 2. The
+/// first step goes to x = 1 at lambda 1. The factors of x = 0 then give dz = 1/2, along which |F| rises at every
+/// lambda, so the step is retried with the factors of x = 1 (dz = -1), and lambda 1/4 reaches x = 3/4: two steps,
+/// lambdas [1, 1/4], x = 3/4 exactly, `Stop::MaxIter`. Control: max_iter 1 takes the first step alone.
+#[test]
+fn retry_with_new_factors_is_not_a_step() {
+    let pr = Planted {
+        c: vec![-2.0],
+        b: -2.0,
+        cubic: true,
+    };
+    let run = |max_iter: usize| {
+        let o = NewtonOpts {
+            max_iter,
+            ..opts(Damping::Armijo)
+        };
+        let mut z = zero(1);
+        let rep = newton_chord::<Double, _>(&pr, &mut z, &o, 2).unwrap();
+        (rep, z)
+    };
+    let (rep, z) = run(2);
+    assert!(
+        rep.scale == [1.0, 0.25] && rep.stop == Stop::MaxIter,
+        "{:?} {:?}",
+        rep.scale,
+        rep.stop
+    );
+    assert!(z[0][0] == 0.75 && z[1][0] == 0.0, "{:?}", z);
+    let (r1, z1) = run(1);
+    assert!(r1.scale == [1.0] && z1[0][0] == 1.0, "control: {:?} {:?}", r1.scale, z1);
 }
 
 /// The fraction must lie in [0, 1): pass, 1 and NaN are refused before any step, and 0 is taken.

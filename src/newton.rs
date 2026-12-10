@@ -89,7 +89,7 @@ pub struct NewtonOpts {
     /// the floor rule's bound on the step, max |dz| over the unknowns (absolute, from the hi parts): a larger step is
     /// far from the solution, where a small cut is the damping's, not the floor's (default 1e-12)
     pub floor_dz: f64,
-    /// Newton steps at most
+    /// Newton steps at most; a step retried with new factors, after old ones gained too little, counts once
     pub max_iter: usize,
     /// the correction rule's smallest lambda is 2^-max_halvings, below which it stops, not converged; the residual
     /// rule halves at most this many times
@@ -739,7 +739,10 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
     let mut prev: Prev<P> = None;
     // the iterate before z, for the weights; z itself at the start
     let mut zp = z.clone();
-    for _ in 0..opts.max_iter {
+    // the steps counted against max_iter: a retry with new factors that took no step gives its pass back
+    let mut passes = 0;
+    while passes < opts.max_iter {
+        passes += 1;
         let fmax = max_abs::<P>(&f);
         rep.fnorm.push(fmax);
         if !fmax.is_finite() {
@@ -761,6 +764,7 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
                 src.stale();
                 rep.fnorm.pop();
                 prev = None;
+                passes -= 1;
                 continue;
             }
             Trial::Refused => {
@@ -978,7 +982,10 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
     // Armijo's merit at z, likewise
     let mut m0 = if armijo { hooks.merit_of(&f) } else { f64::NAN };
     let floor_on = opts.floor_cut > 0.0;
-    for _ in 0..opts.max_iter {
+    // the steps counted against max_iter: a retry with new factors that took no step gives its pass back
+    let mut passes = 0;
+    while passes < opts.max_iter {
+        passes += 1;
         rep.fnorm.push(fn0);
         if !fn0.is_finite() {
             rep.stop = Stop::NotFinite;
@@ -1064,6 +1071,7 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
                     src.stale();
                     if !fell {
                         rep.fnorm.pop();
+                        passes -= 1;
                     }
                     continue;
                 }
@@ -1077,6 +1085,7 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
                 // old factors: the step again from z with new ones
                 src.stale();
                 rep.fnorm.pop();
+                passes -= 1;
                 continue;
             }
             rep.fnorm.push(fn0);
