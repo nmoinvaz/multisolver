@@ -14,6 +14,7 @@ use crate::newton::{newton_with, Factored, NewtonOpts, NewtonReport};
 use crate::prec::nan_max;
 use crate::Problem;
 use multidouble::dd::DD;
+use multidouble::dense::{eigh, DdMat, MAX_SWEEPS};
 use multidouble::precision::{Precision, TransposeSolve};
 use multidouble::simd::Native;
 use rayon::prelude::*;
@@ -159,57 +160,17 @@ fn orthonormalize(v: &mut [Vec<f64>]) {
     }
 }
 
-/// eigenvalues and eigenvectors (columns of q) of a small symmetric matrix by cyclic Jacobi rotations
-fn jacobi(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
+/// eigenvalues (ascending) and eigenvectors (columns of q) of a small symmetric matrix, from its lower triangle, by
+/// multidouble's cyclic Jacobi rotations in double-double (`dense::eigh`); NaN where they are not finite
+fn jacobi(a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
     let w = a.len();
-    let mut q: Vec<Vec<f64>> = (0..w)
-        .map(|i| (0..w).map(|j| (i == j) as u8 as f64).collect())
-        .collect();
-    for _ in 0..100 {
-        // the off-diagonal and diagonal sums of squares of a / max |a_ij|, which neither overflow nor underflow
-        let s = a.iter().flatten().fold(0.0f64, |m, &x| m.max(x.abs()));
-        if s == 0.0 || !s.is_finite() {
-            break;
-        }
-        let sq = |x: f64| (x / s) * (x / s);
-        let off: f64 = (0..w)
-            .flat_map(|i| (0..w).filter(move |&j| j != i).map(move |j| (i, j)))
-            .map(|(i, j)| sq(a[i][j]))
-            .sum();
-        let diag: f64 = (0..w).map(|i| sq(a[i][i])).sum();
-        if off <= 1e-32 * diag {
-            break;
-        }
-        for p in 0..w {
-            for r in p + 1..w {
-                if a[p][r] == 0.0 {
-                    continue;
-                }
-                let th = (a[r][r] - a[p][p]) / (2.0 * a[p][r]);
-                let t = th.signum() / (th.abs() + (th * th + 1.0).sqrt());
-                let t = if th == 0.0 { 1.0 } else { t };
-                let c = 1.0 / (t * t + 1.0).sqrt();
-                let s = t * c;
-                for row in a.iter_mut() {
-                    let (akp, akr) = (row[p], row[r]);
-                    row[p] = c * akp - s * akr;
-                    row[r] = s * akp + c * akr;
-                }
-                let (lo, hi) = a.split_at_mut(r);
-                for (x, y) in lo[p].iter_mut().zip(hi[0].iter_mut()) {
-                    let (apk, ark) = (*x, *y);
-                    *x = c * apk - s * ark;
-                    *y = s * apk + c * ark;
-                }
-                for row in q.iter_mut() {
-                    let (qp, qr) = (row[p], row[r]);
-                    row[p] = c * qp - s * qr;
-                    row[r] = s * qp + c * qr;
-                }
-            }
-        }
+    match eigh(&DdMat::from_fn(w, w, |i, j| DD::from_f64(a[i][j])), MAX_SWEEPS) {
+        Ok(e) => (
+            e.w.iter().map(|x| x.hi).collect(),
+            (0..w).map(|i| (0..w).map(|k| e.v.at(i, k).hi).collect()).collect(),
+        ),
+        Err(_) => (vec![f64::NAN; w], vec![vec![f64::NAN; w]; w]),
     }
-    ((0..w).map(|i| a[i][i]).collect(), q)
 }
 
 /// The w weakest right singular directions of J at the factors: an orthonormal basis (f64 vectors, weakest first) and
@@ -326,6 +287,20 @@ mod tests {
     /// The eigenvalues of s [[2, 1], [1, 2]] are s and 3 s, with eigenvectors (1, -1) and (1, 1) over sqrt 2, at s = 1
     /// and at s = 1e200 and 1e-200, where the squares of the entries overflow and underflow. The controls: wrong
     /// eigenvalues (3 s off by 1e-12) fail the first check, the identity as eigenvectors the second.
+    /// Pass: a NaN or infinite entry, where eigh fails, gives NaN eigenvalues and eigenvectors, so that the singular
+    /// values say the subspace failed. The control: the finite matrix with that entry 1 gives no NaN.
+    #[test]
+    fn jacobi_of_a_non_finite_matrix_is_nan() {
+        let with = |v: f64| jacobi(vec![vec![2.0, v], vec![v, 2.0]]);
+        let all_nan = |(lam, q): (Vec<f64>, Vec<Vec<f64>>)| lam.iter().chain(q.iter().flatten()).all(|x| x.is_nan());
+        assert!(all_nan(with(f64::NAN)) && all_nan(with(f64::INFINITY)));
+        let (lam, q) = with(1.0);
+        assert!(
+            !lam.iter().chain(q.iter().flatten()).any(|x| x.is_nan()),
+            "control did not fire"
+        );
+    }
+
     #[test]
     fn jacobi_on_a_known_matrix() {
         for s in [1.0, 1e200, 1e-200] {
