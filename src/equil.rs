@@ -19,6 +19,9 @@
 //! A matrix is given column-major with leading dimension ld, entry (i, j) at `a[j * ld + i]` (a Jacobian's leading
 //! part as `crate::Problem::jacobian` returns it). Only |a_ij| is read. [`Scaling::pow2`] rounds the scalings to
 //! powers of two, which scale the parts of any precision exactly.
+use crate::bits::pow2;
+use crate::real::{exp, ln};
+use multidouble::dd::pow2_near;
 
 /// The settings of the scalings
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,10 +61,21 @@ impl Scaling {
     /// the scalings rounded to the nearest powers of two in the logarithm, which scale every part of a multi-part
     /// number exactly
     pub fn pow2(&self) -> Scaling {
-        // within the normal range, so that every factor stays finite and nonzero
+        // within the normal range, so that every factor stays finite and nonzero: 2^-1022 below it, 2^1023 above, and
+        // 1 for a NaN or a negative scaling; inside it, 2^round(log2 x) from x's bits (log2 x is never k + 1/2)
         let p = |v: &[f64]| {
             v.iter()
-                .map(|&x| 2f64.powi((x.log2().round() as i32).clamp(-1022, 1023)))
+                .map(|&x| {
+                    if x.is_nan() || x < 0.0 {
+                        1.0
+                    } else if x < f64::MIN_POSITIVE {
+                        pow2(-1022)
+                    } else if x >= pow2(1023) {
+                        pow2(1023)
+                    } else {
+                        pow2_near(x)
+                    }
+                })
                 .collect()
         };
         Scaling {
@@ -91,7 +105,7 @@ fn abs_matrix(n: usize, m: usize, ld: usize, a: &[f64]) -> Vec<f64> {
 /// x = f 2^e with f in [0.5, 1), for x finite and positive
 fn frexp(x: f64) -> (f64, i32) {
     if x < f64::MIN_POSITIVE {
-        let (f, e) = frexp(x * 2f64.powi(54));
+        let (f, e) = frexp(x * pow2(54));
         return (f, e - 54);
     }
     let e = ((x.to_bits() >> 52) & 0x7ff) as i32 - 1022;
@@ -101,14 +115,14 @@ fn frexp(x: f64) -> (f64, i32) {
 /// f 2^e, by factors of 2^-1000 or 2^1000 then the rest, so that only the result can overflow or underflow
 fn ldexp(mut f: f64, mut e: i32) -> f64 {
     while e > 1000 {
-        f *= 2f64.powi(1000);
+        f *= pow2(1000);
         e -= 1000;
     }
     while e < -1000 {
-        f *= 2f64.powi(-1000);
+        f *= pow2(-1000);
         e += 1000;
     }
-    f * 2f64.powi(e)
+    f * pow2(e)
 }
 
 /// a b c for a, b, c >= 0 without an intermediate overflow or underflow: the fractions' product scaled by the
@@ -193,7 +207,7 @@ fn cr_fit(n: usize, m: usize, b: &[f64], w: &[f64], cols: bool) -> (Vec<f64>, Ve
     let lb: Vec<f64> = b
         .iter()
         .zip(w)
-        .map(|(&x, &wi)| if wi > 0.0 { wi * x.ln() } else { 0.0 })
+        .map(|(&x, &wi)| if wi > 0.0 { wi * ln(x) } else { 0.0 })
         .collect();
     let (mut nr, mut nc) = (vec![0.0; n], vec![0.0; m]);
     let (mut sr, mut sc) = (vec![0.0; n], vec![0.0; m]);
@@ -208,7 +222,7 @@ fn cr_fit(n: usize, m: usize, b: &[f64], w: &[f64], cols: bool) -> (Vec<f64>, Ve
     }
     if !cols {
         let dr = (0..n)
-            .map(|i| if nr[i] > 0.0 { (-sr[i] / nr[i]).exp() } else { 1.0 })
+            .map(|i| if nr[i] > 0.0 { exp(-sr[i] / nr[i]) } else { 1.0 })
             .collect();
         return (dr, vec![1.0; m]);
     }
@@ -267,8 +281,8 @@ fn cr_fit(n: usize, m: usize, b: &[f64], w: &[f64], cols: bool) -> (Vec<f64>, Ve
     };
     let t = 0.5 * (mid(&x[..n]) - mid(&x[n..]));
     (
-        x[..n].iter().map(|&v| (t - v).exp()).collect(),
-        x[n..].iter().map(|&v| (-v - t).exp()).collect(),
+        x[..n].iter().map(|&v| exp(t - v)).collect(),
+        x[n..].iter().map(|&v| exp(-v - t)).collect(),
     )
 }
 
@@ -356,5 +370,42 @@ mod tests {
         let (r, c) = maxes(1, 1, &[1e300], &[1e183], &[1e-217]);
         assert!(r[0].is_finite() && c[0].is_finite());
         assert!((1e183 * 1e300 * 1e-217f64).is_infinite(), "control did not fire");
+    }
+
+    /// Scaling::pow2 of each x, as rows
+    fn rounded(x: &[f64]) -> Vec<f64> {
+        let s = Scaling {
+            dr: x.to_vec(),
+            dc: vec![],
+            iterations: 0,
+            err: 0.0,
+        };
+        s.pow2().dr
+    }
+
+    /// Pass: Scaling::pow2 gives 2^round(log2 x) clamped to [-1022, 1023], formed by libm here, bit for bit, for x of
+    /// every binade from 2^-1074 to 2^1023 at 1, 1.2, 1.5, 1.9 and just below and above 2 times its power, and for
+    /// 0, -0, infinity, NaN and -3 (2^-1022, 2^-1022, 2^1023, 1, 1); and 2 at RN(sqrt 2) and 1 at the f64 below it,
+    /// where log2 x is within an ulp of 1/2. Control: 2^floor(log2 x) fails.
+    #[test]
+    fn pow2_is_the_nearest_power_in_the_log() {
+        let reference = |x: f64| 2f64.powi((x.log2().round() as i32).clamp(-1022, 1023));
+        let mut xs = vec![0.0, -0.0, f64::INFINITY, f64::NAN, -3.0, f64::MAX];
+        for e in -1074..=1023 {
+            let p = pow2(e);
+            xs.extend([p, 1.2 * p, 1.5 * p, 1.9 * p, (2.0 * p).next_down(), p.next_up()]);
+        }
+        let got = rounded(&xs);
+        let differ = |f: &dyn Fn(f64) -> f64| -> usize {
+            xs.iter()
+                .zip(&got)
+                .filter(|(&x, &g)| f(x).to_bits() != g.to_bits())
+                .count()
+        };
+        assert_eq!(differ(&reference), 0);
+        let s2 = std::f64::consts::SQRT_2;
+        assert_eq!(rounded(&[s2, s2.next_down()]), [2.0, 1.0]);
+        let floor = |x: f64| 2f64.powi((x.log2().floor() as i32).clamp(-1022, 1023));
+        assert!(differ(&floor) > 0, "control: 2^floor(log2 x) went unseen");
     }
 }
