@@ -25,6 +25,7 @@
 //! problem, preconditioned by an approximate factorization, and [`newton_refined`] runs the damped Newton loops with
 //! it. The steps are then exact Newton steps to the loop's tolerance, at the cost of a few products each, where the
 //! approximate factorization alone converges only linearly.
+use crate::bits::pow2;
 use crate::newton::{newton_with, norm2, Factored, NewtonOpts, NewtonReport};
 use crate::prec::parts;
 use crate::Jvp;
@@ -137,8 +138,8 @@ pub fn gcr<P: Precision<Native>>(
     let mut rn = norm2::<P>(&r);
     // the residual reached with step_tol, or at most the coefficients' rounding floor, n times their unit roundoff
     let unit = match opts.coef {
-        Coef::Full => 0.5f64.powi(52 * P::PARTS as i32),
-        Coef::F64 => 0.5f64.powi(52),
+        Coef::Full => pow2(-52 * P::PARTS as i32),
+        Coef::F64 => pow2(-52),
     };
     let floor = rn * opts.step_tol.max(n as f64 * unit);
     // whether the last iteration reduced |r| by the factor nu; the first takes the residual

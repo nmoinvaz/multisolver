@@ -20,6 +20,7 @@
 //! cond(J)^2 2^-104 per step near the root. At n = 256 the Gram matrix and the LU in double-double cost about 1/8 and
 //! 1/20 of quad-double's, 1/90 and 1/120 of octo-double's. For P = `Double` nothing is rounded. Past cond(J) of about
 //! 1e15 at the root the steps lose their accuracy there, and the handover's Newton, in P, finishes.
+use crate::bits::pow2;
 use crate::newton::{exact, newton_with, norm2, Factored, NewtonOpts, NewtonReport};
 use crate::prec::{max_abs, parts};
 use crate::Problem;
@@ -220,7 +221,7 @@ pub fn levenberg_marquardt_with<P: Precision<Native>, Pr: Problem<P> + ?Sized, F
                 lo: g[1][i * ld + i],
             })
             .collect();
-        let floor = diag.iter().map(|d| d.hi).fold(0.0, f64::max) * 2f64.powi(-104);
+        let floor = diag.iter().map(|d| d.hi).fold(0.0, f64::max) * pow2(-104);
         for d in diag.iter_mut() {
             if d.hi < floor {
                 *d = DD::from_f64(floor);
@@ -229,7 +230,8 @@ pub fn levenberg_marquardt_with<P: Precision<Native>, Pr: Problem<P> + ?Sized, F
         if mu < 0.0 {
             mu = opts.tau;
         }
-        let f2 = norm2::<P>(&f).powi(2);
+        let nf = norm2::<P>(&f);
+        let f2 = nf * nf;
         loop {
             // (G + mu D) dz = -J^T F
             let [mut hi, mut lo]: [Vec<f64>; 2] = g.clone().try_into().expect("gram: 2 parts");
@@ -262,13 +264,15 @@ pub fn levenberg_marquardt_with<P: Precision<Native>, Pr: Problem<P> + ?Sized, F
                 .map(|((&h, &d), &j)| (h * (DD::from_f64(mu) * d * h + j)).hi)
                 .sum::<f64>()
                 / 2.0;
-            let ft2 = norm2::<P>(&ft).powi(2);
+            let nft = norm2::<P>(&ft);
+            let ft2 = nft * nft;
             let rho = (f2 - ft2) / 2.0 / pred;
             if ft2.is_finite() && rho > 0.0 {
                 *z = zt;
                 f = ft;
                 rep.mu.push(mu);
-                mu *= (1.0f64 / 3.0).max(1.0 - (2.0 * rho - 1.0).powi(3));
+                let t = 2.0 * rho - 1.0;
+                mu *= (1.0f64 / 3.0).max(1.0 - t * t * t);
                 nu = 2.0;
                 break;
             }
