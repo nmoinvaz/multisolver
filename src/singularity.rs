@@ -18,8 +18,10 @@
 //! Dlog Pade approximants ([`dlog_exponent`]). A quadratic Pade approximant ([`Shafer`]) continues a branch through a
 //! square-root point onto its mirror sheet.
 use crate::anm::Branch;
+use crate::bits::{ilog2, pow2};
 use crate::gcr::recip;
 use crate::prec::nan_max;
+use crate::real::{atan2, exp, hypot, ln, root, sin_cos};
 use multidouble::dd::DD;
 use multidouble::precision::Precision;
 use multidouble::simd::Native;
@@ -57,7 +59,7 @@ impl<P: Precision<Native>> Cx<P> {
     pub fn inv(self) -> Self {
         let m = P::to_dd(self.re).hi.abs().max(P::to_dd(self.im).hi.abs());
         let sc = if m > 0.0 && m.is_finite() {
-            P::from_dd(DD::from_f64(2f64.powi(-(m.log2().floor() as i32).clamp(-1000, 1000))))
+            P::from_dd(DD::from_f64(pow2(-ilog2(m).clamp(-1000, 1000))))
         } else {
             P::ONE
         };
@@ -72,7 +74,7 @@ impl<P: Precision<Native>> Cx<P> {
     /// |self| in f64
     pub fn abs(self) -> f64 {
         let (re, im) = self.to_f64();
-        re.hypot(im)
+        hypot(re, im)
     }
 }
 
@@ -118,7 +120,7 @@ fn horner<P: Precision<Native>>(a: &[P::Scalar], x: Cx<P>) -> (Cx<P>, Cx<P>) {
 
 /// the unit roundoff of P, about
 fn unit<P: Precision<Native>>() -> f64 {
-    0.5f64.powi(52 * P::PARTS as i32)
+    pow2(-52 * P::PARTS as i32)
 }
 
 /// The roots of the polynomial sum_k a_k x^k (lowest first; trailing zeros dropped) by the Aberth-Ehrlich iteration
@@ -137,14 +139,14 @@ pub fn roots<P: Precision<Native>>(a: &[P::Scalar]) -> Vec<Cx<P>> {
     let bound = (0..n)
         .map(|k| {
             let r = P::to_dd(a[k]).hi.abs() / lead / if k == 0 { 2.0 } else { 1.0 };
-            r.powf(1.0 / (n - k) as f64)
+            root(r, (n - k) as u32)
         })
         .fold(0.0, nan_max);
     let r = if bound > 0.0 && bound.is_finite() { bound } else { 1.0 };
     let mut z: Vec<Cx<P>> = (0..n)
         .map(|k| {
-            let t = 2.0 * std::f64::consts::PI * k as f64 / n as f64 + 0.4;
-            Cx::from_f64(r * t.cos(), r * t.sin())
+            let (sn, cs) = sin_cos(2.0 * std::f64::consts::PI * k as f64 / n as f64 + 0.4);
+            Cx::from_f64(r * cs, r * sn)
         })
         .collect();
     let tol = 16.0 * unit::<P>();
@@ -287,7 +289,7 @@ fn median(mut v: Vec<f64>) -> f64 {
 pub fn stable_poles<P: Precision<Native>>(c: &[P::Scalar], opts: &PoleOpts) -> Vec<Pole> {
     let c64: Vec<f64> = c.iter().map(|&v| P::to_dd(v).hi).collect();
     let r_min = opts.inside * root_radius(&c64, None);
-    let doublet = opts.doublet.unwrap_or(0.5f64.powi(26 * P::PARTS as i32));
+    let doublet = opts.doublet.unwrap_or(pow2(-26 * P::PARTS as i32));
     let mut cand: Vec<(usize, (f64, f64))> = Vec::new();
     for &m in &opts.ms {
         let Some((p, q)) = pade::<P>(c, m) else {
@@ -296,7 +298,7 @@ pub fn stable_poles<P: Precision<Native>>(c: &[P::Scalar], opts: &PoleOpts) -> V
         let zeros = roots::<P>(&p);
         for s in roots::<P>(&q) {
             let (re, im) = s.to_f64();
-            let a = re.hypot(im);
+            let a = hypot(re, im);
             if !a.is_finite() || im < -1e-12 * a || a > opts.r_max || a < r_min {
                 continue;
             }
@@ -306,11 +308,11 @@ pub fn stable_poles<P: Precision<Native>>(c: &[P::Scalar], opts: &PoleOpts) -> V
             cand.push((m, (re, im.abs())));
         }
     }
-    cand.sort_by(|x, y| x.1 .0.hypot(x.1 .1).total_cmp(&y.1 .0.hypot(y.1 .1)));
+    cand.sort_by(|x, y| hypot(x.1 .0, x.1 .1).total_cmp(&hypot(y.1 .0, y.1 .1)));
     let mut clusters: Vec<Cluster> = Vec::new();
     for (m, s) in cand {
         let near = clusters.iter_mut().find(|cl| {
-            (s.0 - cl.seed.0).hypot(s.1 - cl.seed.1) <= opts.cluster * cl.seed.0.hypot(cl.seed.1) && !cl.ms.contains(&m)
+            hypot(s.0 - cl.seed.0, s.1 - cl.seed.1) <= opts.cluster * hypot(cl.seed.0, cl.seed.1) && !cl.ms.contains(&m)
         });
         match near {
             Some(cl) => {
@@ -332,13 +334,13 @@ pub fn stable_poles<P: Precision<Native>>(c: &[P::Scalar], opts: &PoleOpts) -> V
                 median(pts.iter().map(|p| p.0).collect()),
                 median(pts.iter().map(|p| p.1).collect()),
             );
-            let abs = s.0.hypot(s.1);
-            let spread = pts.iter().map(|p| (p.0 - s.0).hypot(p.1 - s.1)).fold(0.0, nan_max) / abs;
+            let abs = hypot(s.0, s.1);
+            let spread = pts.iter().map(|p| hypot(p.0 - s.0, p.1 - s.1)).fold(0.0, nan_max) / abs;
             ms.sort_unstable();
             Pole {
                 s,
                 abs,
-                arg: s.1.atan2(s.0),
+                arg: atan2(s.1, s.0),
                 ms,
                 spread,
             }
@@ -361,11 +363,11 @@ pub fn root_radius(c: &[f64], from: Option<usize>) -> f64 {
                 .iter()
                 .map(|v| v.abs())
                 .fold(0.0, nan_max);
-            (env > 0.0).then(|| (k as f64, env.ln()))
+            (env > 0.0).then(|| (k as f64, ln(env)))
         })
         .collect();
     match line(&pts) {
-        Some((_, slope)) => (-slope).exp(),
+        Some((_, slope)) => exp(-slope),
         None => f64::NAN,
     }
 }
@@ -482,7 +484,7 @@ pub fn recurrence(c: &[f64], from: usize, w: usize) -> Recurrence {
         median(sel.iter().map(|v| v.0).collect()),
         median(sel.iter().map(|v| v.1).collect()),
     );
-    let spread = sel.iter().map(|v| (v.0 - s.0).hypot(v.1 - s.1)).fold(0.0, nan_max) / s.0.hypot(s.1);
+    let spread = sel.iter().map(|v| hypot(v.0 - s.0, v.1 - s.1)).fold(0.0, nan_max) / hypot(s.0, s.1);
     Recurrence {
         windows,
         s: Some(s),
@@ -686,7 +688,7 @@ pub fn dlog_exponent<P: Precision<Native>>(c: &[P::Scalar], opts: &DlogOpts) -> 
 /// sqrt(d) in P by Newton's method from f64's square root, the root with Re >= 0
 fn csqrt_p<P: Precision<Native>>(d: Cx<P>) -> Cx<P> {
     let (re, im) = d.to_f64();
-    let r = re.hypot(im);
+    let r = hypot(re, im);
     if r == 0.0 {
         return Cx::real(P::ZERO);
     }
