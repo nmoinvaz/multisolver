@@ -23,6 +23,7 @@
 //! iteration finds (E. Durand, Solutions numeriques des equations algebriques, Masson 1960; I. O. Kerner, Numer. Math.
 //! 8 (1966) 290, doi:10.1007/BF02162564). The same sums on every other point (n0 / 2) give second values, and their
 //! distance from the first is the error estimate: conservative, as the n0 / 2 sums are the less accurate.
+use crate::real::{hypot, ln, root, sin_cos};
 use crate::winding::{cabs, cadd, cdiv, cmul, csub, wrap, C64};
 use std::f64::consts::TAU;
 
@@ -106,13 +107,13 @@ fn roots(e: &[C64]) -> Vec<C64> {
         v
     };
     let scale = (1..=w)
-        .map(|k| cabs(e[k]).powf(1.0 / k as f64))
+        .map(|k| root(cabs(e[k]), k as u32))
         .fold(0.0, f64::max)
         .max(1e-300);
     let mut u: Vec<C64> = (0..w)
         .map(|j| {
-            let a = 0.4 + TAU * j as f64 / w as f64;
-            (scale * a.cos(), scale * a.sin())
+            let (sn, cs) = sin_cos(0.4 + TAU * j as f64 / w as f64);
+            (scale * cs, scale * sn)
         })
         .collect();
     for _ in 0..500 {
@@ -157,7 +158,10 @@ pub fn circle<F: FnMut(C64) -> Result<(f64, f64), String>>(
     let (lp, ap) = eval(cadd(c, (2.0 * r, 0.0)), &mut evals)?;
     let (lm, am) = eval(csub(c, (2.0 * r, 0.0)), &mut evals)?;
     let beta = cdiv((lp - lm, wrap(ap - am)), (4.0 * r, 0.0));
-    let at = |t: f64| cadd(c, (r * (TAU * t).cos(), r * (TAU * t).sin()));
+    let at = |t: f64| {
+        let (sn, cs) = sin_cos(TAU * t);
+        cadd(c, (r * cs, r * sn))
+    };
     let mut h = |t: f64, evals: &mut usize| -> Result<(f64, f64), String> {
         let lam = at(t);
         let (la, arg) = eval(lam, evals)?;
@@ -175,7 +179,7 @@ pub fn circle<F: FnMut(C64) -> Result<(f64, f64), String>>(
     let step = |vs: &[(f64, f64)], i: usize| wrap(vs[i + 1].1 - vs[i].1);
     let scales = |ts: &[f64], vs: &[(f64, f64)]| -> Vec<f64> {
         (0..ts.len() - 1)
-            .map(|i| (vs[i + 1].0 - vs[i].0).hypot(step(vs, i)) / ((ts[i + 1] - ts[i]) * len))
+            .map(|i| hypot(vs[i + 1].0 - vs[i].0, step(vs, i)) / ((ts[i + 1] - ts[i]) * len))
             .collect()
     };
     let local = |sc: &[f64], i: usize| {
@@ -266,7 +270,7 @@ pub fn circle<F: FnMut(C64) -> Result<(f64, f64), String>>(
         for i in 0..ts.len() - 1 {
             if next < n0 && ts[i] == next as f64 / n0 as f64 {
                 let t = ts[i];
-                lnh.push((vs[i].0 - w as f64 * r.ln(), phase - w as f64 * TAU * t));
+                lnh.push((vs[i].0 - w as f64 * ln(r), phase - w as f64 * TAU * t));
                 next += 1;
             }
             phase += steps[i];
@@ -279,8 +283,8 @@ pub fn circle<F: FnMut(C64) -> Result<(f64, f64), String>>(
                 .map(|k| {
                     let mut acc = (0.0, 0.0);
                     for &m in &pts {
-                        let a = TAU * (k * m) as f64 / n0 as f64;
-                        acc = cadd(acc, cmul(lnh[m], (a.cos(), a.sin())));
+                        let (sn, cs) = sin_cos(TAU * (k * m) as f64 / n0 as f64);
+                        acc = cadd(acc, cmul(lnh[m], (cs, sn)));
                     }
                     let f = -(k as f64) / pts.len() as f64;
                     (f * acc.0, f * acc.1)

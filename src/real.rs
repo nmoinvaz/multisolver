@@ -11,6 +11,11 @@ pub(crate) fn exp(x: f64) -> f64 {
     <f64 as Real>::exp(x)
 }
 
+/// ln x, within 1/2 ulp + 15.351 u^2 |ln x| + 2^-1071 (multidouble's `Real::ln` for f64)
+pub(crate) fn ln(x: f64) -> f64 {
+    <f64 as Real>::ln(x)
+}
+
 /// (sin x, cos x): double-double's rounded to f64, within an ulp. NaN where x is not finite or |x| > 2^52, where an
 /// f64 angle no longer resolves a turn.
 pub(crate) fn sin_cos(x: f64) -> (f64, f64) {
@@ -18,9 +23,15 @@ pub(crate) fn sin_cos(x: f64) -> (f64, f64) {
     (s.hi, c.hi)
 }
 
+/// x^(1/k) for x >= 0 (multidouble's `powr`), the k-th root itself rather than x^RN(1/k)
+pub(crate) fn root(x: f64, k: u32) -> f64 {
+    multidouble::powr::powr(x, 1, k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prec::nan_max;
 
     /// the distance of a from b in f64 steps, for finite values of one sign (u64::MAX across signs or not finite)
     fn ulps(a: f64, b: f64) -> u64 {
@@ -61,5 +72,37 @@ mod tests {
             (c, s)
         });
         assert!(swapped > 1, "control: sin and cos swapped went unseen");
+    }
+
+    /// the largest |r^k / x - 1| / 2^-52 of root-like f over x from 1e-300 to 1e300 and k = 2, 3, 5, 7, with r^k in
+    /// double-double; NaN if any is
+    fn root_error(f: impl Fn(f64, u32) -> f64) -> f64 {
+        let mut worst = 0.0f64;
+        for e in (-300..=300).step_by(7) {
+            let x = 1.37 * 10f64.powi(e);
+            for k in [2u32, 3, 5, 7] {
+                let r = DD::from_f64(f(x, k));
+                let rk = (0..k).fold(DD::ONE, |p, _| p * r);
+                worst = nan_max(worst, ((rk / DD::from_f64(x)) - DD::ONE).hi.abs() / f64::EPSILON);
+            }
+        }
+        worst
+    }
+
+    /// root(x, k), whose rounding to f64 moves r^k by about k / 2 ulps. Pass: r^k within 2 k ulps of x for x from
+    /// 1e-300 to 1e300 and k up to 7, root(0, k) = 0 and root(inf, k) = inf, and ln(0) = -inf. Controls: x^RN(1/k)
+    /// (powf), off by about |ln x| ulps of the exponent, fails the check, and so does a root NaN at one sample.
+    #[test]
+    fn root_is_the_kth_root() {
+        let r = root_error(root);
+        println!("root(x, k)^k within {r:.2} ulp of x");
+        assert!(r <= 14.0);
+        assert_eq!(root(0.0, 3), 0.0);
+        assert_eq!(root(f64::INFINITY, 3), f64::INFINITY);
+        assert_eq!(ln(0.0), f64::NEG_INFINITY);
+        let powf = root_error(|x, k| x.powf(1.0 / k as f64));
+        assert!(powf > 14.0, "control: powf's root, {powf:.2} ulp, went unseen");
+        let one_nan = root_error(|x, k| if x < 1e-299 && k == 3 { f64::NAN } else { root(x, k) });
+        assert!(one_nan.is_nan(), "control: a NaN root, {one_nan:.2} ulp, went unseen");
     }
 }
