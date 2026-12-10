@@ -18,10 +18,9 @@
 //! Dlog Pade approximants ([`dlog_exponent`]). A quadratic Pade approximant ([`Shafer`]) continues a branch through a
 //! square-root point onto its mirror sheet.
 use crate::anm::Branch;
-use crate::bits::{ilog2, pow2};
 use crate::gcr::recip;
 use crate::prec::nan_max;
-use crate::real::{atan2, exp, hypot, ln, root, sin_cos};
+use crate::real::{atan2, exp, hypot, ilog2, ln, pow2, root, sin_cos};
 use multidouble::dd::DD;
 use multidouble::precision::Precision;
 use multidouble::simd::Native;

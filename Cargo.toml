@@ -15,8 +15,9 @@ exclude = ["/.github", "/.claude", "/CLAUDE.md", "/docs", "/scripts", "/lean"]
 # 4.5.0: the Precision trait (Double, Quad, Octo) and its LUs; the blocked complex LU; 6.1.0: TransposeSolve; 6.10.0:
 # the quad- and octo-double LUs in panels from n = 32 and 24; 7.0.0: Octo's LU is ODMixedLu, a quad-double LU refined
 # in octo-double, with NaN for x where a solve fails; 7.0.2: its refinement skips A's zero 8-row blocks, so that a
-# block-sparse Jacobian's solve costs about what a dense one's does next to ODLu's
-multidouble = "7.0.2"
+# block-sparse Jacobian's solve costs about what a dense one's does next to ODLu's; 7.1.0: the public dd::pow2i and
+# dd::ilog2, the powers of two and binary exponents of the solvers' scales
+multidouble = "7.1.0"
 rayon = "1.10"
 
 [features]

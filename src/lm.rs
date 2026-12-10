@@ -20,9 +20,9 @@
 //! cond(J)^2 2^-104 per step near the root. At n = 256 the Gram matrix and the LU in double-double cost about 1/8 and
 //! 1/20 of quad-double's, 1/90 and 1/120 of octo-double's. For P = `Double` nothing is rounded. Past cond(J) of about
 //! 1e15 at the root the steps lose their accuracy there, and the handover's Newton, in P, finishes.
-use crate::bits::pow2;
 use crate::newton::{exact, newton_with, norm2, Factored, NewtonOpts, NewtonReport};
 use crate::prec::{max_abs, parts};
+use crate::real::pow2;
 use crate::Problem;
 use multidouble::dd::DD;
 use multidouble::dual::Lane;

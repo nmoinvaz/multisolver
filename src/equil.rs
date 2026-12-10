@@ -19,8 +19,7 @@
 //! A matrix is given column-major with leading dimension ld, entry (i, j) at `a[j * ld + i]` (a Jacobian's leading
 //! part as `crate::Problem::jacobian` returns it). Only |a_ij| is read. [`Scaling::pow2`] rounds the scalings to
 //! powers of two, which scale the parts of any precision exactly.
-use crate::bits::pow2;
-use crate::real::{exp, ln};
+use crate::real::{exp, ln, pow2};
 use multidouble::dd::pow2_near;
 
 /// The settings of the scalings
