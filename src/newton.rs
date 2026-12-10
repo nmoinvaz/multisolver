@@ -656,6 +656,21 @@ pub fn newton_with_hooks<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Facto
     damped::<P, Pr, F>(pr, z, opts, &mut Fresh(factor), None, &mut hooks)
 }
 
+/// `newton_with_hooks` with the caller's source of factors: each step takes the factors of `src.get`. A step refused
+/// with factors that were not fresh is taken again from z with the next ones, once per iterate and without counting
+/// against `max_iter`; a slow step accepted with them counts, and the next iterate gets new factors (the [`Source`]
+/// contract). The step's [`StepEvent::fresh`] tells the observer which factors it took.
+pub fn newton_with_source<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>>(
+    pr: &Pr,
+    z: &mut Vec<Vec<f64>>,
+    opts: &NewtonOpts,
+    src: &mut impl Source<P, F>,
+    mut hooks: Hooks<P>,
+) -> Result<NewtonReport, String> {
+    check_opts(opts)?;
+    damped::<P, Pr, F>(pr, z, opts, src, None, &mut hooks)
+}
+
 /// b - a as scalars of P, a and b part arrays
 fn displacement<P: Precision<Native>>(b: &[Vec<f64>], a: &[Vec<f64>]) -> Vec<P::Scalar> {
     let mut x = vec![0.0; P::PARTS];
@@ -671,8 +686,14 @@ fn displacement<P: Precision<Native>>(b: &[Vec<f64>], a: &[Vec<f64>]) -> Vec<P::
         .collect()
 }
 
-/// The factors a damped loop takes at each step, and whether they were formed at the step's iterate (fresh)
-pub(crate) trait Source<P: Precision<Native>, F: Factored<P>> {
+/// The factors a damped loop takes at each step, and whether they were formed at the step's iterate (fresh). Factors
+/// that are not fresh may be any approximation of the Jacobian at z: kept from an earlier step, or formed at z more
+/// cheaply. Where the loop refuses a step with them (no decrease with Armijo's rule, a correction the restricted test
+/// refuses, or a full step the floor rule leaves out), it calls `stale` and takes the step again from z with the
+/// factors of the next `get`. That retry does not count against `max_iter`, and an iterate has one: a second refusal
+/// there ends the run as a refusal with fresh factors does. A slow full step the floor rule accepts counts as a step,
+/// and `stale` then asks for new factors at the next iterate ([`newton_with_source`]).
+pub trait Source<P: Precision<Native>, F: Factored<P>> {
     /// the factors for the step at z
     fn get(&mut self, z: &[&[f64]]) -> Result<(F, bool), String>;
     /// the factors in hand gained too little: the next `get` forms new ones
@@ -741,6 +762,8 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
     let mut zp = z.clone();
     // the steps counted against max_iter: a retry with new factors that took no step gives its pass back
     let mut passes = 0;
+    // whether this iterate's step was already retried: one retry per iterate
+    let mut retried = false;
     while passes < opts.max_iter {
         passes += 1;
         let fmax = max_abs::<P>(&f);
@@ -759,12 +782,13 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
         let w = weights(opts.scaling, &parts(z), &parts(&zp));
         let t = match correction_step::<P, Pr, F>(pr, &parts(z), &f, &lu, &prev, w.as_deref(), opts, proj)? {
             Trial::Taken(t) => t,
-            Trial::Refused | Trial::Floor { .. } if !fresh => {
+            Trial::Refused | Trial::Floor { .. } if !fresh && !retried => {
                 // old factors: the step again from z with new ones (one entry of fnorm per step taken)
                 src.stale();
                 rep.fnorm.pop();
                 prev = None;
                 passes -= 1;
+                retried = true;
                 continue;
             }
             Trial::Refused => {
@@ -783,6 +807,7 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
         rep.dz_bar.push(t.nbar);
         zp = std::mem::replace(z, t.zt);
         f = t.ft;
+        retried = false;
         if hooks.observe.is_some() {
             let fnew = max_abs::<P>(&f);
             let ev = StepEvent {
@@ -984,6 +1009,8 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
     let floor_on = opts.floor_cut > 0.0;
     // the steps counted against max_iter: a retry with new factors that took no step gives its pass back
     let mut passes = 0;
+    // whether this iterate's step was already retried: one retry per iterate
+    let mut retried = false;
     while passes < opts.max_iter {
         passes += 1;
         rep.fnorm.push(fn0);
@@ -1050,6 +1077,7 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
                     f = ft;
                     fn0 = fnn;
                     m0 = mt;
+                    retried = false;
                     let ev = StepEvent {
                         it: rep.scale.len() - 1,
                         fnorm: fprev,
@@ -1066,12 +1094,14 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
                         return Ok(rep);
                     }
                 }
-                if !fresh {
-                    // old factors: the next step forms new ones (one entry of fnorm per step taken)
+                if !fresh && (fell || !retried) {
+                    // old factors: the next step forms new ones (one entry of fnorm per step taken); a step left
+                    // out is taken again from z, once
                     src.stale();
                     if !fell {
                         rep.fnorm.pop();
                         passes -= 1;
+                        retried = true;
                     }
                     continue;
                 }
@@ -1081,11 +1111,12 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
             }
         }
         if armijo && !fell {
-            if !fresh {
-                // old factors: the step again from z with new ones
+            if !fresh && !retried {
+                // old factors: the step again from z with new ones, once
                 src.stale();
                 rep.fnorm.pop();
                 passes -= 1;
+                retried = true;
                 continue;
             }
             rep.fnorm.push(fn0);
@@ -1098,6 +1129,7 @@ fn newton_residual<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>
         f = ft;
         fn0 = fnn;
         m0 = mt;
+        retried = false;
         let ev = StepEvent {
             it: rep.scale.len() - 1,
             fnorm: fprev,
