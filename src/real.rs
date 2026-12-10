@@ -4,7 +4,7 @@
 use multidouble::dd::DD;
 use multidouble::real::Real;
 
-pub(crate) use multidouble::real::hypot;
+pub(crate) use multidouble::real::{atan2, hypot};
 
 /// e^x, within 1/2 ulp + 5.465 u^2 e^x (multidouble's `Real::exp` for f64)
 pub(crate) fn exp(x: f64) -> f64 {

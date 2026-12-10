@@ -71,6 +71,7 @@
 //! ```
 pub mod anm;
 pub mod arclength;
+mod bits;
 pub mod circle;
 pub mod deflation;
 pub mod eig;
