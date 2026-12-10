@@ -47,9 +47,11 @@ impl Factored<Double> for Fac {
 }
 
 /// a constant slope as factors that are not fresh (or, `claims_fresh`, said to be), and the exact LU after `stale`
+/// (or, `stays_old`, the slope again). It refuses a 21st get, so that a loop that never ends fails instead.
 struct Src<'a> {
     slope: f64,
     claims_fresh: bool,
+    stays_old: bool,
     pending: bool,
     gets: &'a Cell<usize>,
     stales: &'a Cell<usize>,
@@ -58,7 +60,10 @@ struct Src<'a> {
 impl Source<Double, Fac> for Src<'_> {
     fn get(&mut self, z: &[&[f64]]) -> Result<(Fac, bool), String> {
         self.gets.set(self.gets.get() + 1);
-        if std::mem::take(&mut self.pending) {
+        if self.gets.get() > 20 {
+            return Err("more than 20 gets".into());
+        }
+        if std::mem::take(&mut self.pending) && !self.stays_old {
             return Ok((Fac::Exact(exact::<Double, _>(&Cubic, z, false)?), true));
         }
         Ok((Fac::Slope(self.slope), self.claims_fresh))
@@ -85,10 +90,22 @@ fn run(
     claims_fresh: bool,
     max_iter: usize,
 ) -> (multisolver::NewtonReport, Vec<Vec<f64>>, usize, usize, Vec<bool>) {
+    run_with(slope, claims_fresh, false, opts(max_iter)).unwrap()
+}
+
+/// run with a source that may stay old and the given options; the loop's error if it gives one
+#[allow(clippy::type_complexity)]
+fn run_with(
+    slope: f64,
+    claims_fresh: bool,
+    stays_old: bool,
+    o: NewtonOpts,
+) -> Result<(multisolver::NewtonReport, Vec<Vec<f64>>, usize, usize, Vec<bool>), String> {
     let (gets, stales) = (Cell::new(0), Cell::new(0));
     let mut src = Src {
         slope,
         claims_fresh,
+        stays_old,
         pending: false,
         gets: &gets,
         stales: &stales,
@@ -103,8 +120,8 @@ fn run(
         observe: Some(&mut obs),
     };
     let mut z = vec![vec![4.0], vec![0.0]];
-    let rep = newton_with_source::<Double, _, _>(&Cubic, &mut z, &opts(max_iter), &mut src, hooks).unwrap();
-    (rep, z, gets.get(), stales.get(), fresh)
+    let rep = newton_with_source::<Double, _, _>(&Cubic, &mut z, &o, &mut src, hooks)?;
+    Ok((rep, z, gets.get(), stales.get(), fresh))
 }
 
 /// Factors that point uphill: pass, written before the first run, from z = 4 with the slope -4 (dz = +14.5, along
@@ -159,5 +176,102 @@ fn old_factors_that_descend_are_kept() {
     assert!(
         gets == 2 && stales == 0 && fresh == [false; 2],
         "gets {gets} stales {stales} fresh {fresh:?}"
+    );
+}
+
+/// A source whose factors stay old after `stale`: pass, written before the first run, with the uphill slope -4 and
+/// max_iter 1. The iterate's one retry takes the slope again, which fails as well, and the run ends with
+/// `Stop::NoDecrease`: two gets, one stale, no step. Without the limit of one retry per iterate the retries give
+/// their passes back for ever, and the source's cap of 20 gets fails the run.
+#[test]
+fn an_iterate_is_retried_once() {
+    let (rep, _, gets, stales, fresh) = run_with(-4.0, false, true, opts(1)).expect("the run ends");
+    assert!(
+        rep.stop == Stop::NoDecrease && rep.scale.is_empty(),
+        "{:?} {:?}",
+        rep.stop,
+        rep.scale
+    );
+    assert!(
+        gets == 2 && stales == 1 && fresh.is_empty(),
+        "gets {gets} stales {stales} fresh {fresh:?}"
+    );
+}
+
+/// A slow step the floor rule accepts counts: pass, written before the first run, with the slope 64 (F falls from 58
+/// to about 22.7, a cut of 2.55), floor_cut 10 and max_iter 1. The full step is taken with the old factors, marked
+/// stale for the next iterate, and the run ends with `Stop::MaxIter` after one step: one get, one stale.
+#[test]
+fn a_slow_step_taken_counts() {
+    let o = NewtonOpts {
+        floor_cut: 10.0,
+        ..opts(1)
+    };
+    let (rep, z, gets, stales, fresh) = run_with(64.0, false, false, o).unwrap();
+    assert!(
+        rep.scale == [1.0] && rep.stop == Stop::MaxIter,
+        "{:?} {:?}",
+        rep.scale,
+        rep.stop
+    );
+    assert!(
+        gets == 1 && stales == 1 && fresh == [false],
+        "gets {gets} stales {stales} fresh {fresh:?}"
+    );
+    assert!(z[0][0] == 3.09375, "{z:?}");
+}
+
+/// The floor rule's size bound holds after the retry: pass, written before the fix, with the uphill slope -4 (dz =
+/// +14.5, far above floor_dz 1e-12), a source that stays old, floor_cut 10 and max_iter 1. Both tries are refused, and
+/// the run ends as the same step with fresh factors would, with `Stop::NoDecrease`, not `Stop::Floor`: two gets, one
+/// stale, no step.
+#[test]
+fn a_large_refused_step_is_not_a_floor() {
+    let o = NewtonOpts {
+        floor_cut: 10.0,
+        floor_dz: 1e-12,
+        ..opts(1)
+    };
+    let (rep, _, gets, stales, fresh) = run_with(-4.0, false, true, o).expect("the run ends");
+    assert!(
+        rep.stop == Stop::NoDecrease && rep.scale.is_empty(),
+        "{:?} {:?}",
+        rep.stop,
+        rep.scale
+    );
+    assert!(
+        gets == 2 && stales == 1 && fresh.is_empty(),
+        "gets {gets} stales {stales} fresh {fresh:?}"
+    );
+}
+
+/// Old factors whose retry is spent are damped as fresh ones: pass, written before the fix, with the slope 4 (the full
+/// step fails Armijo's rule and a half step passes it), a source that stays old, floor_cut 10 and max_iter 1. The run
+/// takes the same steps and stop as with factors marked fresh, after one retry: two gets, one stale.
+#[test]
+fn a_spent_retry_is_damped_as_fresh() {
+    let o = NewtonOpts {
+        floor_cut: 10.0,
+        ..opts(1)
+    };
+    let (want, wz, _, _, _) = run_with(4.0, true, false, o).expect("the fresh run ends");
+    assert!(
+        want.scale.len() == 1 && want.scale[0] < 1.0,
+        "fresh {:?} {:?}",
+        want.scale,
+        want.stop
+    );
+    let (rep, z, gets, stales, _) = run_with(4.0, false, true, o).expect("the run ends");
+    assert!(
+        rep.scale == want.scale && rep.stop == want.stop,
+        "{:?} {:?} against {:?} {:?}",
+        rep.scale,
+        rep.stop,
+        want.scale,
+        want.stop
+    );
+    assert!(
+        z == wz && gets == 2 && stales == 1,
+        "z {z:?} against {wz:?}, gets {gets} stales {stales}"
     );
 }
