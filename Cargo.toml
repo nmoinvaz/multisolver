@@ -16,8 +16,9 @@ exclude = ["/.github", "/.claude", "/CLAUDE.md", "/docs", "/scripts", "/lean"]
 # the quad- and octo-double LUs in panels from n = 32 and 24; 7.0.0: Octo's LU is ODMixedLu, a quad-double LU refined
 # in octo-double, with NaN for x where a solve fails; 7.0.2: its refinement skips A's zero 8-row blocks, so that a
 # block-sparse Jacobian's solve costs about what a dense one's does next to ODLu's; 7.1.0: the public dd::pow2i and
-# dd::ilog2, the powers of two and binary exponents of the solvers' scales
-multidouble = "7.1.0"
+# dd::ilog2, the powers of two and binary exponents of the solvers' scales; 8.0.0: QD::new takes an array, and the
+# DotAcc aliases are gone (neither used here)
+multidouble = "8.0.0"
 rayon = "1.10"
 
 [features]
