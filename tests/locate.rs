@@ -609,10 +609,12 @@ const LANES: [Lane; 3] = [Lane::F64, Lane::Dd, Lane::Qd];
 /// * `wrong-sigma` and `wrong-alpha` fail check 2 in all 72 cells (24 cases x 3 lanes);
 /// * `pair-by-ratio` fails checks 1 and 2 in the 18 cells of the pair cases C1 to C5 and N2;
 /// * `bar-shrunk` (bars x 1e-3) fails check 3 in every cell except eight, where it is silent (the error is 0, or at least
-///   a thousand times below the bar): P1 f64 and double-double, D1 and D2 in double-double and quad-double, C4 and T1 in
-///   quad-double; those eight stay silent, and are reported as silent (on the grid of #191 there were ten: it was silent
-///   on C4 in double-double and T2 in quad-double too, whose chosen cells the windows of 0.7 K and 0.8 K changed; I206-mac
-///   README A1);
+///   a thousand times below the bar): P1 f64 and double-double, P2 in quad-double, D1 in double-double and quad-double,
+///   D2, C4 and T1 in quad-double; those eight stay silent, and are reported as silent (on the grid of #191 there were
+///   ten: it was silent on C4 in double-double and T2 in quad-double too, whose chosen cells the windows of 0.7 K and
+///   0.8 K changed; I206-mac README A1). multidouble 9.0.0's divides moved two cells across the line: the error of s in
+///   P2 quad-double fell from 7.9e-3 to 5.0e-4 of its bar, and in D2 double-double rose from 7.5e-4 to 1.9e-3, still
+///   within its bar and far within its tolerance;
 /// * `window-early` (ratio model, first order 2, degree 2) fails check 2 on the cases with a farther singularity, T1,
 ///   T2 and T3, in all three lanes: a window that starts too early fails on a planted case;
 /// * `window-short` (ratio model, the last 8 orders, degree 2) fails check 2 on the noisy cases N1 and N2 and on the
@@ -644,9 +646,9 @@ fn controls_fire() {
     let silent = [
         ("P1", Lane::F64),
         ("P1", Lane::Dd),
+        ("P2", Lane::Qd),
         ("D1", Lane::Dd),
         ("D1", Lane::Qd),
-        ("D2", Lane::Dd),
         ("D2", Lane::Qd),
         ("C4", Lane::Qd),
         ("T1", Lane::Qd),
@@ -785,7 +787,7 @@ fn fingerprint(flip_d3: bool, flip_noise: bool) -> u64 {
 /// changed by 2^-70 of its remainder below the leading part, which the f64 rounding of that remainder does not see.
 #[test]
 fn bitwise_across_backends() {
-    const EXPECTED: u64 = 0x0f1c_7236_bd56_966f;
+    const EXPECTED: u64 = 0x8fcf_fd3b_32ed_2d42;
     let h = fingerprint(false, false);
     println!("fingerprint {h:#018x}");
     assert_eq!(h, EXPECTED, "the fingerprint of the table changed");
