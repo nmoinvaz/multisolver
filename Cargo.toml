@@ -18,8 +18,8 @@ exclude = ["/.github", "/.claude", "/CLAUDE.md", "/docs", "/scripts", "/lean"]
 # block-sparse Jacobian's solve costs about what a dense one's does next to ODLu's; 7.1.0: the public dd::pow2i and
 # dd::ilog2, the powers of two and binary exponents of the solvers' scales; 8.0.0: QD::new takes an array, and the
 # DotAcc aliases are gone (neither used here); 9.0.0: the double- and quad-double divides, within u^2 and 2 u^4, which
-# change the bits of every result that divides
-multidouble = "9.0.0"
+# change the bits of every result that divides; 10.0.0: Oun's relaxed series products in block squares (not used here)
+multidouble = "10.0.0"
 rayon = "1.10"
 
 [features]
