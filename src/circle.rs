@@ -158,12 +158,8 @@ pub fn circle<F: FnMut(C64) -> Result<(f64, f64), String>>(
     let (lp, ap) = eval(cadd(c, (2.0 * r, 0.0)), &mut evals)?;
     let (lm, am) = eval(csub(c, (2.0 * r, 0.0)), &mut evals)?;
     let beta = cdiv((lp - lm, wrap(ap - am)), (4.0 * r, 0.0));
-    let at = |t: f64| {
-        let (sn, cs) = sin_cos(TAU * t);
-        cadd(c, (r * cs, r * sn))
-    };
-    let mut h = |t: f64, evals: &mut usize| -> Result<(f64, f64), String> {
-        let lam = at(t);
+    let mut h = |(sn, cs): C64, evals: &mut usize| -> Result<(f64, f64), String> {
+        let lam = cadd(c, (r * cs, r * sn));
         let (la, arg) = eval(lam, evals)?;
         let v = csub((la, arg), cmul(beta, csub(lam, c)));
         Ok((v.0, wrap(v.1)))
@@ -171,8 +167,11 @@ pub fn circle<F: FnMut(C64) -> Result<(f64, f64), String>>(
     let n0 = opts.n0;
     let mut ts: Vec<f64> = (0..=n0).map(|i| i as f64 / n0 as f64).collect();
     let mut vs: Vec<(f64, f64)> = Vec::with_capacity(n0 + 1);
+    let mut first = Vec::with_capacity(n0);
     for &t in &ts[..n0] {
-        vs.push(h(t, &mut evals)?);
+        let pair = sin_cos(TAU * t);
+        first.push(pair);
+        vs.push(h(pair, &mut evals)?);
     }
     vs.push(vs[0]);
     let len = TAU * r;
@@ -209,7 +208,7 @@ pub fn circle<F: FnMut(C64) -> Result<(f64, f64), String>>(
             }
             for &i in split.iter().rev() {
                 let m = 0.5 * (ts[i] + ts[i + 1]);
-                let v = h(m, &mut evals)?;
+                let v = h(sin_cos(TAU * m), &mut evals)?;
                 ts.insert(i + 1, m);
                 vs.insert(i + 1, v);
             }
@@ -223,7 +222,7 @@ pub fn circle<F: FnMut(C64) -> Result<(f64, f64), String>>(
             if d.abs() > opts.tol / 2.0 && !checked.contains(&key) && (ts[i + 1] - ts[i]) * len > opts.min_arc {
                 checked.push(key);
                 let m = 0.5 * (ts[i] + ts[i + 1]);
-                let v = h(m, &mut evals)?;
+                let v = h(sin_cos(TAU * m), &mut evals)?;
                 ts.insert(i + 1, m);
                 vs.insert(i + 1, v);
                 added = true;
@@ -277,12 +276,21 @@ pub fn circle<F: FnMut(C64) -> Result<(f64, f64), String>>(
         }
         debug_assert_eq!(lnh.len(), n0);
         // the zeros u_j = (z_j - c) / r from the scaled sums s_k / r^k = -(k / n) sum_m L_m e^(i k t_m)
+        // The base grid divides before multiplying. Reuse its pair only when the angles round alike.
+        let angle = |i: usize| {
+            let a = TAU * i as f64 / n0 as f64;
+            if i < n0 && a == TAU * (i as f64 / n0 as f64) {
+                first[i]
+            } else {
+                sin_cos(a)
+            }
+        };
         // The coarser grid uses every other term of the same sum.
         let (full, half): (Vec<_>, Vec<_>) = (1..=w)
             .map(|k| {
                 let (mut all, mut even) = ((0.0, 0.0), (0.0, 0.0));
                 for (m, &value) in lnh.iter().enumerate() {
-                    let (sn, cs) = sin_cos(TAU * (k * m) as f64 / n0 as f64);
+                    let (sn, cs) = angle(k * m);
                     let term = cmul(value, (cs, sn));
                     all = cadd(all, term);
                     if m.is_multiple_of(2) {
