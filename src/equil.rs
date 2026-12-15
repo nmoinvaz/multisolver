@@ -94,8 +94,10 @@ fn abs_matrix(n: usize, m: usize, ld: usize, a: &[f64]) -> Vec<f64> {
     );
     let mut b = vec![0.0; n * m];
     for j in 0..m {
+        let src = &a[j * ld..j * ld + n];
+        let dst = &mut b[j * n..][..n];
         for i in 0..n {
-            b[j * n + i] = a[j * ld + i].abs();
+            dst[i] = src[i].abs();
         }
     }
     b
@@ -137,12 +139,16 @@ fn prod3(a: f64, b: f64, c: f64) -> f64 {
 /// the row and column max-norms of D_r B D_c (B n x m, column-major with ld n)
 fn maxes(n: usize, m: usize, b: &[f64], dr: &[f64], dc: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let (mut r, mut c) = (vec![0.0f64; n], vec![0.0f64; m]);
+    let dr = &dr[..n];
     for j in 0..m {
+        let col = &b[j * n..][..n];
+        let mut largest = 0.0f64;
         for i in 0..n {
-            let v = prod3(dr[i], b[j * n + i], dc[j]);
+            let v = prod3(dr[i], col[i], dc[j]);
             r[i] = r[i].max(v);
-            c[j] = c[j].max(v);
+            largest = largest.max(v);
         }
+        c[j] = largest;
     }
     (r, c)
 }
@@ -232,14 +238,17 @@ fn cr_fit(n: usize, m: usize, b: &[f64], w: &[f64], cols: bool) -> (Vec<f64>, Ve
             y[i] = nr[i] * x[i];
         }
         for j in 0..m {
-            y[n + j] = nc[j] * x[n + j];
+            let col = &w[j * n..][..n];
+            let xj = x[n + j];
+            let mut sum = nc[j] * xj;
             for i in 0..n {
-                let wk = w[j * n + i];
+                let wk = col[i];
                 if wk > 0.0 {
-                    y[i] += wk * x[n + j];
-                    y[n + j] += wk * x[i];
+                    y[i] += wk * xj;
+                    sum += wk * x[i];
                 }
             }
+            y[n + j] = sum;
         }
         y
     };
