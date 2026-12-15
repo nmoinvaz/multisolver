@@ -209,21 +209,22 @@ const FLOOR_WMIN: f64 = 1e-8;
 /// (gamma = 0 without `cols`), by conjugate gradients on its normal equations [diag(nr) W; W^T diag(nc)] [rho;
 /// gamma] = [W l 1; W^T l 1]: (e^-rho, e^-gamma)
 fn cr_fit(n: usize, m: usize, b: &[f64], w: &[f64], cols: bool) -> (Vec<f64>, Vec<f64>) {
-    let lb: Vec<f64> = b
-        .iter()
-        .zip(w)
-        .map(|(&x, &wi)| if wi > 0.0 { wi * ln(x) } else { 0.0 })
-        .collect();
     let (mut nr, mut nc) = (vec![0.0; n], vec![0.0; m]);
     let (mut sr, mut sc) = (vec![0.0; n], vec![0.0; m]);
     for j in 0..m {
+        let col = &b[j * n..][..n];
+        let weights = &w[j * n..][..n];
+        let (mut weight, mut sum) = (0.0, 0.0);
         for i in 0..n {
-            let k = j * n + i;
-            nr[i] += w[k];
-            nc[j] += w[k];
-            sr[i] += lb[k];
-            sc[j] += lb[k];
+            let wi = weights[i];
+            let term = if wi > 0.0 { wi * ln(col[i]) } else { 0.0 };
+            nr[i] += wi;
+            weight += wi;
+            sr[i] += term;
+            sum += term;
         }
+        nc[j] = weight;
+        sc[j] = sum;
     }
     if !cols {
         let dr = (0..n)
