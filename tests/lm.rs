@@ -40,7 +40,7 @@ enum Fault {
 
 /// the largest difference of `gram`, given the fault, from scalar dot products of the true columns and b (padding
 /// excluded), relative to max |G|: (G's, g's), NaN where any difference is
-fn gram_vs_scalar(fault: Fault) -> (f64, f64) {
+fn gram_vs_scalar(fault: Fault, par: bool) -> (f64, f64) {
     let n = 21;
     let (c, ld, b) = matrix(n, 0.0);
     let (cb, _, _) = matrix(n, if matches!(fault, Fault::J) { 1e-20 } else { 0.0 });
@@ -50,7 +50,7 @@ fn gram_vs_scalar(fault: Fault) -> (f64, f64) {
         Fault::Nan => bb[0] = DD::from_f64(f64::NAN),
         _ => {}
     }
-    let (g, jb) = gram::<Double>(n, ld, &cb, &bb, true);
+    let (g, jb) = gram::<Double>(n, ld, &cb, &bb, par);
     let col = |j: usize| -> Vec<DD> { (0..n).map(|i| DD::new(c[0][j * ld + i], c[1][j * ld + i])).collect() };
     let dot = |x: &[DD], y: &[DD]| <Double as Precision<Native>>::dot(x.iter().copied().zip(y.iter().copied()));
     let (mut eg, mut ej, mut scale) = (0.0f64, 0.0f64, 0.0f64);
@@ -76,17 +76,17 @@ fn gram_checks((eg, ej): (f64, f64)) -> [bool; 2] {
 /// J off by 1e-20 relative fails both checks, b_3 off by 1e-20 relative fails g's, and a NaN in b fails g's.
 #[test]
 fn gram_matches_scalar_dot_products() {
-    let (eg, ej) = gram_vs_scalar(Fault::None);
-    println!("gram against scalar dots: G {eg:.3e}, g {ej:.3e}");
-    assert_eq!(gram_checks((eg, ej)), [true; 2]);
-    for (fault, want) in [
-        (Fault::J, [false; 2]),
-        (Fault::B, [true, false]),
-        (Fault::Nan, [true, false]),
-    ] {
-        let (eg, ej) = gram_vs_scalar(fault);
-        println!("control, {fault:?}: G {eg:.3e}, g {ej:.3e}");
-        assert_eq!(gram_checks((eg, ej)), want, "control {fault:?} did not fire");
+    for par in [false, true] {
+        for (fault, want) in [
+            (Fault::None, [true; 2]),
+            (Fault::J, [false; 2]),
+            (Fault::B, [true, false]),
+            (Fault::Nan, [true, false]),
+        ] {
+            let (eg, ej) = gram_vs_scalar(fault, par);
+            println!("gram against scalar dots, par={par}, {fault:?}: G {eg:.3e}, g {ej:.3e}");
+            assert_eq!(gram_checks((eg, ej)), want, "par={par}, {fault:?}");
+        }
     }
 }
 

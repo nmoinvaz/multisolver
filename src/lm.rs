@@ -111,19 +111,26 @@ pub fn gram<P: Precision<Native>>(
         let s = Fl::<P::V, 1>([<P::V as Lane>::fin(a)]);
         (0..8).fold(P::ZERO, |t, k| t + P::field_get(&s, k))
     };
-    // column j of G's upper triangle, rows 0..=j
-    let upper = |j: usize| -> Vec<P::Scalar> { (0..=j).map(|i| dot(&cols[i], &cols[j])).collect() };
-    let tri: Vec<Vec<P::Scalar>> = if par {
-        (0..n).into_par_iter().map(upper).collect()
-    } else {
-        (0..n).map(upper).collect()
-    };
     let mut g = vec![vec![0.0; ld * n]; P::PARTS];
-    for (j, col) in tri.iter().enumerate() {
-        for (i, &v) in col.iter().enumerate() {
-            for (q, gq) in g.iter_mut().enumerate() {
-                gq[j * ld + i] = P::part(v, q);
-                gq[i * ld + j] = P::part(v, q);
+    let mut store = |i: usize, j: usize, v: P::Scalar| {
+        for (q, gq) in g.iter_mut().enumerate() {
+            let part = P::part(v, q);
+            gq[j * ld + i] = part;
+            gq[i * ld + j] = part;
+        }
+    };
+    if par {
+        let upper = |j: usize| -> Vec<P::Scalar> { (0..=j).map(|i| dot(&cols[i], &cols[j])).collect() };
+        let tri: Vec<_> = (0..n).into_par_iter().map(upper).collect();
+        for (j, col) in tri.iter().enumerate() {
+            for (i, &v) in col.iter().enumerate() {
+                store(i, j, v);
+            }
+        }
+    } else {
+        for (j, col) in cols.iter().enumerate() {
+            for (i, row) in cols[..=j].iter().enumerate() {
+                store(i, j, dot(row, col));
             }
         }
     }
