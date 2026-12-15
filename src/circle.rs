@@ -277,25 +277,32 @@ pub fn circle<F: FnMut(C64) -> Result<(f64, f64), String>>(
         }
         debug_assert_eq!(lnh.len(), n0);
         // the zeros u_j = (z_j - c) / r from the scaled sums s_k / r^k = -(k / n) sum_m L_m e^(i k t_m)
-        let zeros_of = |every: usize| -> Vec<C64> {
-            let pts: Vec<usize> = (0..n0).step_by(every).collect();
-            let s: Vec<C64> = (1..=w)
-                .map(|k| {
-                    let mut acc = (0.0, 0.0);
-                    for &m in &pts {
-                        let (sn, cs) = sin_cos(TAU * (k * m) as f64 / n0 as f64);
-                        acc = cadd(acc, cmul(lnh[m], (cs, sn)));
+        // The coarser grid uses every other term of the same sum.
+        let (full, half): (Vec<_>, Vec<_>) = (1..=w)
+            .map(|k| {
+                let (mut all, mut even) = ((0.0, 0.0), (0.0, 0.0));
+                for (m, &value) in lnh.iter().enumerate() {
+                    let (sn, cs) = sin_cos(TAU * (k * m) as f64 / n0 as f64);
+                    let term = cmul(value, (cs, sn));
+                    all = cadd(all, term);
+                    if m.is_multiple_of(2) {
+                        even = cadd(even, term);
                     }
-                    let f = -(k as f64) / pts.len() as f64;
-                    (f * acc.0, f * acc.1)
-                })
-                .collect();
-            roots(&elementary(&s))
+                }
+                let scale = |(x, y): C64, n: usize| {
+                    let f = -(k as f64) / n as f64;
+                    (f * x, f * y)
+                };
+                (scale(all, n0), scale(even, n0 / 2))
+            })
+            .unzip();
+        let zeros_of = |s: &[C64]| -> Vec<C64> {
+            roots(&elementary(s))
                 .into_iter()
                 .map(|u| cadd(c, (r * u.0, r * u.1)))
                 .collect()
         };
-        let (z, mut z2) = (zeros_of(1), zeros_of(2));
+        let (z, mut z2) = (zeros_of(&full), zeros_of(&half));
         let mut err = Vec::with_capacity(w);
         for &zi in &z {
             let (j, d) = z2
