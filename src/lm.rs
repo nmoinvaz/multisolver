@@ -73,15 +73,14 @@ pub struct LmReport {
     pub newton: Option<NewtonReport>,
 }
 
-/// nv lane vectors of 8 rows from part q of row i at `col(q, i)`, rows past n zero
-fn lanes<P: Precision<Native>>(n: usize, nv: usize, col: impl Fn(usize, usize) -> f64) -> Vec<P::V> {
+/// Pack part q of lane k in vector v from `value(q, v, k)`.
+fn lanes<P: Precision<Native>>(nv: usize, value: impl Fn(usize, usize, usize) -> f64) -> Vec<P::V> {
     let mut buf = vec![[0.0f64; 8]; P::PARTS];
     (0..nv)
         .map(|v| {
             for (q, bq) in buf.iter_mut().enumerate() {
                 for (k, x) in bq.iter_mut().enumerate() {
-                    let i = 8 * v + k;
-                    *x = if i < n { col(q, i) } else { 0.0 };
+                    *x = value(q, v, k);
                 }
             }
             let sl: [&[f64]; 8] = std::array::from_fn(|q| if q < P::PARTS { &buf[q][..] } else { &[][..] });
@@ -101,14 +100,21 @@ pub fn gram<P: Precision<Native>>(
     par: bool,
 ) -> (Vec<Vec<f64>>, Vec<P::Scalar>) {
     let nv = ld / 8;
-    let bv = lanes::<P>(n, nv, |q, i| P::part(b[i], q));
-    // Read complete vectors from J. Only the last vector of a short column needs zero padding.
+    let bv = lanes::<P>(nv, |q, v, k| {
+        let i = 8 * v + k;
+        if i < n {
+            P::part(b[i], q)
+        } else {
+            0.0
+        }
+    });
+    // Only a column's last partial vector needs packing. Read the full vectors straight from J.
     let full = n / 8;
     let tail = if n.is_multiple_of(8) {
         Vec::new()
     } else {
-        lanes::<P>(8 * n, n, |q, i| {
-            let (j, r) = (i / 8, full * 8 + i % 8);
+        lanes::<P>(n, |q, j, k| {
+            let r = full * 8 + k;
             if r < n {
                 c[q][j * ld + r]
             } else {
@@ -117,12 +123,6 @@ pub fn gram<P: Precision<Native>>(
         })
     };
     let load = |j: usize, v: usize| {
-        if v == full && !tail.is_empty() {
-            return tail[j];
-        }
-        if v >= full {
-            return <P::V as Lane>::zero();
-        }
         let start = j * ld + v * 8;
         let mut parts = [&[][..]; 8];
         for q in 0..P::PARTS {
@@ -132,8 +132,14 @@ pub fn gram<P: Precision<Native>>(
     };
     let dot = |i: usize, y: &[P::V]| -> P::Scalar {
         let mut a = <P::V as Lane>::acc0();
-        for (v, yv) in y.iter().enumerate() {
+        for (v, yv) in y[..full].iter().enumerate() {
             <P::V as Lane>::acc_mut(&mut a, &load(i, v), yv);
+        }
+        if !tail.is_empty() {
+            <P::V as Lane>::acc_mut(&mut a, &tail[i], &y[full]);
+        }
+        for yv in &y[n.div_ceil(8)..] {
+            <P::V as Lane>::acc_mut(&mut a, &P::V::zero(), yv);
         }
         let s = Fl::<P::V, 1>([<P::V as Lane>::fin(a)]);
         (0..8).fold(P::ZERO, |t, k| t + P::field_get(&s, k))
@@ -146,10 +152,16 @@ pub fn gram<P: Precision<Native>>(
         let out: Vec<_> = chunks.iter_mut().map(|p| p.next().unwrap()).collect();
         (j, b, out)
     });
-    let fill = |(j, b, mut out): (usize, &mut P::Scalar, Vec<&mut [f64]>)| {
-        let col: Vec<_> = (0..nv).map(|v| load(j, v)).collect();
+    let buffer = || vec![P::V::zero(); nv];
+    let fill = |col: &mut Vec<P::V>, (j, b, mut out): (usize, &mut P::Scalar, Vec<&mut [f64]>)| {
+        for (v, x) in col[..full].iter_mut().enumerate() {
+            *x = load(j, v);
+        }
+        if !tail.is_empty() {
+            col[full] = tail[j];
+        }
         for i in 0..=j {
-            let value = dot(i, &col);
+            let value = dot(i, col);
             for (q, part) in out.iter_mut().enumerate() {
                 part[i] = P::part(value, q);
             }
@@ -157,9 +169,10 @@ pub fn gram<P: Precision<Native>>(
         *b = dot(j, &bv);
     };
     if par {
-        columns.par_bridge().for_each(fill);
+        columns.par_bridge().for_each_init(buffer, fill);
     } else {
-        columns.for_each(fill);
+        let mut col = buffer();
+        columns.for_each(|column| fill(&mut col, column));
     }
     for part in &mut g {
         for j in 0..n {
