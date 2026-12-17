@@ -245,15 +245,41 @@ pub(crate) fn weights(scaling: Scaling, z: &[&[f64]], zp: &[&[f64]]) -> Option<V
 /// The norm of the correction rule: `norm2` without weights, else (sum_i (v_i / w_i)^2 / n)^(1/2) from the hi parts,
 /// scaled by the largest |v_i / w_i| as `norm2`; NaN when any is NaN
 pub(crate) fn wnorm<P: Precision<Native>>(v: &[P::Scalar], w: Option<&[f64]>) -> f64 {
-    let Some(w) = w else {
+    correction_norm::<P>(v, w, &mut Vec::new())
+}
+
+fn correction_norm<P: Precision<Native>>(v: &[P::Scalar], w: Option<&[f64]>, work: &mut Vec<f64>) -> f64 {
+    if w.is_none() {
         return norm2::<P>(v);
-    };
-    let x: Vec<f64> = v.iter().zip(w).map(|(&a, &b)| P::to_dd(a).hi / b).collect();
-    let m = x.iter().fold(0.0, |m, &a| nan_max(m, a.abs()));
+    }
+    norm_terms::<P>(v.iter().copied(), w, work)
+}
+
+/// Round each completed term once. Only its weighted high part is needed for the second pass.
+fn norm_terms<P: Precision<Native>>(
+    terms: impl ExactSizeIterator<Item = P::Scalar>,
+    w: Option<&[f64]>,
+    work: &mut Vec<f64>,
+) -> f64 {
+    work.clear();
+    let n = w.map_or(terms.len(), |weights| terms.len().min(weights.len()));
+    work.reserve(n);
+    let mut m = 0.0;
+    for (i, term) in terms.take(n).enumerate() {
+        let a = P::to_dd(term).hi;
+        let x = match w {
+            Some(weights) => a / weights[i],
+            None => a,
+        };
+        m = nan_max(m, x.abs());
+        work.push(x);
+    }
     if m == 0.0 || !m.is_finite() {
         return m;
     }
-    m * (x.iter().map(|&a| (a / m) * (a / m)).sum::<f64>() / x.len() as f64).sqrt()
+    let sum = work.iter().map(|&a| (a / m) * (a / m)).sum::<f64>();
+    let mean = if w.is_some() { sum / n as f64 } else { sum };
+    m * mean.sqrt()
 }
 
 /// The checks of `opts` that every damped loop makes
@@ -923,13 +949,15 @@ pub(crate) fn correction_step<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: 
         pow2(-(opts.max_halvings as i32))
     };
     let dz = lu.try_solve_neg(f)?;
-    let ndz = wnorm::<P>(&dz, w);
+    let mut work = Vec::new();
+    let ndz = correction_norm::<P>(&dz, w, &mut work);
     let mut lam = match prev {
         None => opts.lambda0,
         Some((dz0, bar0, lam0)) => {
-            let diff: Vec<P::Scalar> = bar0.iter().zip(&dz).map(|(&a, &b)| a - b).collect();
-            let n0 = wnorm::<P>(dz0, w);
-            let mu = n0 * wnorm::<P>(bar0, w) * lam0 / (wnorm::<P>(&diff, w) * ndz);
+            let diff = bar0.iter().zip(&dz).map(|(&a, &b)| a - b);
+            let n0 = correction_norm::<P>(dz0, w, &mut work);
+            let nbar0 = correction_norm::<P>(bar0, w, &mut work);
+            let mu = n0 * nbar0 * lam0 / (norm_terms::<P>(diff, w, &mut work) * ndz);
             if mu.is_nan() {
                 1.0
             } else {
@@ -958,11 +986,11 @@ pub(crate) fn correction_step<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: 
         if let Some(d) = disp {
             bar.iter_mut().zip(d).for_each(|(b, d)| *b = *b + d);
         }
-        let nbar = wnorm::<P>(&bar, w);
+        let nbar = correction_norm::<P>(&bar, w, &mut work);
         let theta = nbar / ndz;
         let rest = P::from_dd(DD::from_f64(1.0 - lam));
-        let d: Vec<P::Scalar> = bar.iter().zip(&dz).map(|(&b, &d)| b - d * rest).collect();
-        let mu = 0.5 * ndz * lam * lam / wnorm::<P>(&d, w);
+        let d = bar.iter().zip(&dz).map(|(&b, &d)| b - d * rest);
+        let mu = 0.5 * ndz * lam * lam / norm_terms::<P>(d, w, &mut work);
         if theta.is_nan() || theta >= 1.0 - lam / 4.0 {
             if first && lam == 1.0 && opts.floor_cut > 0.0 {
                 let dzmax = max_abs::<P>(&dz);
@@ -1305,6 +1333,27 @@ fn newton_own<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>>(
 mod tests {
     use super::*;
     use crate::{Double, DD};
+
+    /// Reusing the buffer must preserve the full correction before rounding, even when
+    /// the high parts cancel. Subtracting just the high parts must lose that correction.
+    #[test]
+    fn correction_norm_keeps_cancellation() {
+        let mut work = vec![f64::NAN; 16];
+        let a = [DD::new(1.0, 1e-18), DD::new(2.0, -3e-18)];
+        let b = [DD::ONE, DD::from_f64(2.0)];
+        let weights = [0.25, 2.0];
+        for w in [Some(weights.as_slice()), None] {
+            let terms = a.iter().zip(b).map(|(&x, y)| x - y);
+            let got = norm_terms::<Double>(terms, w, &mut work);
+            let want = match w {
+                Some(_) => 4e-18 * ((1.0 + (1.5e-18_f64 / 4e-18).powi(2)) / 2.0).sqrt(),
+                None => norm2::<Double>(&[a[0] - b[0], a[1] - b[1]]),
+            };
+            assert_eq!(got.to_bits(), want.to_bits());
+            let wrong = a.iter().zip(b).map(|(&x, y)| DD::from_f64(x.hi - y.hi));
+            assert_ne!(norm_terms::<Double>(wrong, w, &mut work), want);
+        }
+    }
 
     /// The norm of two entries of 1e160 is 1.414e160, finite. The control is the unscaled sum of squares, which
     /// overflows to infinity, so the scaling is what the check sees.
