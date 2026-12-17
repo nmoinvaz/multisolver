@@ -502,3 +502,42 @@ fn lm_alone_reaches_the_precision_from_double_double_steps() {
         [false; 2],
     );
 }
+
+#[test]
+fn gram_ignores_padding_and_matches_serial_bits() {
+    fn check<P: Precision<Native>>(n: usize) {
+        let ld = ld_for(n) + 8;
+        let mut c = vec![vec![f64::NAN; n * ld]; P::PARTS];
+        let b: Vec<_> = (0..n).map(|i| P::from_dd(DD::from_f64((i + 1) as f64))).collect();
+        for j in 0..n {
+            for i in 0..n {
+                let x = if i == j { b[i] } else { P::ZERO };
+                for (q, part) in c.iter_mut().enumerate() {
+                    part[j * ld + i] = P::part(x, q);
+                }
+            }
+        }
+        let (g, v) = gram::<P>(n, ld, &c, &b, false);
+        let (gp, vp) = gram::<P>(n, ld, &c, &b, true);
+        for i in 0..n {
+            assert_eq!(v[i], b[i] * b[i]);
+            for q in 0..P::PARTS {
+                assert_eq!(P::part(v[i], q).to_bits(), P::part(vp[i], q).to_bits());
+                for r in 0..ld {
+                    let k = i * ld + r;
+                    assert_eq!(g[q][k].to_bits(), gp[q][k].to_bits());
+                    assert_eq!(g[q][k], if r == i { P::part(v[i], q) } else { 0.0 });
+                }
+            }
+        }
+        if n > 0 {
+            c[0][n - 1] += 1.0;
+            assert_ne!(gram::<P>(n, ld, &c, &b, true).1, v);
+        }
+    }
+    for n in [0, 8, 9, 17] {
+        check::<Double>(n);
+        check::<Quad>(n);
+        check::<Octo>(n);
+    }
+}
