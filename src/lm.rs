@@ -101,40 +101,73 @@ pub fn gram<P: Precision<Native>>(
     par: bool,
 ) -> (Vec<Vec<f64>>, Vec<P::Scalar>) {
     let nv = ld / 8;
-    let cols: Vec<Vec<P::V>> = (0..n).map(|j| lanes::<P>(n, nv, |q, i| c[q][j * ld + i])).collect();
     let bv = lanes::<P>(n, nv, |q, i| P::part(b[i], q));
-    let dot = |x: &[P::V], y: &[P::V]| -> P::Scalar {
+    // Read complete vectors from J. Only the last vector of a short column needs zero padding.
+    let full = n / 8;
+    let tail = if n.is_multiple_of(8) {
+        Vec::new()
+    } else {
+        lanes::<P>(8 * n, n, |q, i| {
+            let (j, r) = (i / 8, full * 8 + i % 8);
+            if r < n {
+                c[q][j * ld + r]
+            } else {
+                0.0
+            }
+        })
+    };
+    let load = |j: usize, v: usize| {
+        if v == full && !tail.is_empty() {
+            return tail[j];
+        }
+        if v >= full {
+            return <P::V as Lane>::zero();
+        }
+        let start = j * ld + v * 8;
+        let mut parts = [&[][..]; 8];
+        for q in 0..P::PARTS {
+            parts[q] = &c[q][start..start + 8];
+        }
+        P::load_field::<1>(&parts[..P::PARTS]).0[0]
+    };
+    let dot = |i: usize, y: &[P::V]| -> P::Scalar {
         let mut a = <P::V as Lane>::acc0();
-        for (xv, yv) in x.iter().zip(y) {
-            <P::V as Lane>::acc_mut(&mut a, xv, yv);
+        for (v, yv) in y.iter().enumerate() {
+            <P::V as Lane>::acc_mut(&mut a, &load(i, v), yv);
         }
         let s = Fl::<P::V, 1>([<P::V as Lane>::fin(a)]);
         (0..8).fold(P::ZERO, |t, k| t + P::field_get(&s, k))
     };
     let mut g = vec![vec![0.0; ld * n]; P::PARTS];
-    let mut store = |i: usize, j: usize, v: P::Scalar| {
-        for (q, gq) in g.iter_mut().enumerate() {
-            let part = P::part(v, q);
-            gq[j * ld + i] = part;
-            gq[i * ld + j] = part;
-        }
-    };
-    if par {
-        let upper = |j: usize| -> Vec<P::Scalar> { (0..=j).map(|i| dot(&cols[i], &cols[j])).collect() };
-        let tri: Vec<_> = (0..n).into_par_iter().map(upper).collect();
-        for (j, col) in tri.iter().enumerate() {
-            for (i, &v) in col.iter().enumerate() {
-                store(i, j, v);
+    let mut jb = vec![P::ZERO; n];
+    // Each task writes its upper triangle into disjoint slices of the final matrix.
+    let mut chunks: Vec<_> = g.iter_mut().map(|p| p.chunks_mut(ld.max(1))).collect();
+    let columns = jb.iter_mut().enumerate().map(|(j, b)| {
+        let out: Vec<_> = chunks.iter_mut().map(|p| p.next().unwrap()).collect();
+        (j, b, out)
+    });
+    let fill = |(j, b, mut out): (usize, &mut P::Scalar, Vec<&mut [f64]>)| {
+        let col: Vec<_> = (0..nv).map(|v| load(j, v)).collect();
+        for i in 0..=j {
+            let value = dot(i, &col);
+            for (q, part) in out.iter_mut().enumerate() {
+                part[i] = P::part(value, q);
             }
         }
+        *b = dot(j, &bv);
+    };
+    if par {
+        columns.par_bridge().for_each(fill);
     } else {
-        for (j, col) in cols.iter().enumerate() {
-            for (i, row) in cols[..=j].iter().enumerate() {
-                store(i, j, dot(row, col));
+        columns.for_each(fill);
+    }
+    for part in &mut g {
+        for j in 0..n {
+            for i in 0..j {
+                part[i * ld + j] = part[j * ld + i];
             }
         }
     }
-    let jb = cols.iter().map(|col| dot(col, &bv)).collect();
     (g, jb)
 }
 
