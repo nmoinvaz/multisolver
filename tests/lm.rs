@@ -541,3 +541,44 @@ fn gram_ignores_padding_and_matches_serial_bits() {
         check::<Octo>(n);
     }
 }
+
+/// The last bit of the first mask, the first bit of the next, and the partial block all contribute.
+#[test]
+fn gram_sparse_groups_preserve_low_parts_and_order() {
+    let n = 521;
+    let ld = ld_for(n) + 8;
+    let mut c = vec![vec![0.0; ld * n]; 2];
+    for part in &mut c {
+        for col in part.chunks_exact_mut(ld) {
+            col[n..].fill(f64::NAN);
+        }
+    }
+    for (row, x, y) in [(0, 2.0, -0.0), (511, 3.0, 7.0), (512, 4.0, 11.0), (520, 5.0, 13.0)] {
+        c[0][row] = x;
+        c[0][ld + row] = y;
+    }
+    c[1][ld] = 1e-18;
+    let rhs = vec![DD::ZERO; n];
+    for par in [false, true] {
+        let (g, _) = gram::<Double>(n, ld, &c, &rhs, par);
+        for k in [1, ld] {
+            assert_eq!(g[0][k], 130.0);
+            assert_eq!(g[1][k].to_bits(), 2e-18_f64.to_bits());
+        }
+    }
+    // Dropping the low-only block must change the product.
+    c[1][ld] = 0.0;
+    let (g, _) = gram::<Double>(n, ld, &c, &rhs, false);
+    assert_eq!(g[1][ld], 0.0);
+}
+
+#[test]
+fn gram_sparse_columns_keep_zero_times_infinity() {
+    let n = 64;
+    let mut c = vec![vec![0.0; n * n]; 2];
+    c[0][0] = f64::INFINITY;
+    let (g, _) = gram::<Double>(n, n, &c, &vec![DD::ZERO; n], false);
+    assert!(g[0][n].is_nan());
+    assert!(g[0][1].is_nan());
+    assert_eq!(g[0][n + 1], 0.0);
+}

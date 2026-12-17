@@ -89,6 +89,49 @@ fn lanes<P: Precision<Native>>(nv: usize, value: impl Fn(usize, usize, usize) ->
         .collect()
 }
 
+/// One bit per full eight-row group. A dot needs only groups occupied in both columns.
+/// The partial group and the padding stay on the usual path.
+fn gram_masks<P: Precision<Native>>(n: usize, ld: usize, c: &[Vec<f64>]) -> Vec<u64> {
+    // Only the double-double accumulator is known to preserve its bits on a zero product.
+    if n < 64 || std::any::TypeId::of::<P>() != std::any::TypeId::of::<Double>() {
+        return Vec::new();
+    }
+    let full = n / 8;
+    // Sample columns before building masks. Missing a sparse column here only costs speed.
+    if (0..n)
+        .step_by(n / 8)
+        .all(|j| (0..full).all(|v| c[0][j * ld + v * 8] != 0.0))
+    {
+        return Vec::new();
+    }
+    let words = full.div_ceil(64);
+    let mut masks = vec![0u64; n * words];
+    let mut used = 0;
+    for (j, mask) in masks.chunks_exact_mut(words).enumerate() {
+        for v in 0..full {
+            let start = j * ld + v * 8;
+            let block = |part: &[f64]| part[start..start + 8].iter().any(|&x| x != 0.0);
+            if block(&c[0]) || block(&c[1]) {
+                mask[v / 64] |= 1 << (v % 64);
+                used += 1;
+            }
+        }
+    }
+    // Keep dense inputs on the contiguous loop. Avoid skipping zero times infinity or NaN,
+    // and leave room for more than usize::MAX products without overflowing a lane sum.
+    if used > n * full / 2 {
+        return Vec::new();
+    }
+    for part in &c[..2] {
+        for j in 0..n {
+            if !part[j * ld..j * ld + n].iter().all(|x| x.abs() <= 1e100) {
+                return Vec::new();
+            }
+        }
+    }
+    masks
+}
+
 /// The Gram matrix G = J^T J and g = J^T b in P, for J as `Problem::jacobian` gives it (part q of entry (i, j) at
 /// `c[q][j * ld + i]`, n x n): G as part arrays with the same layout, filled completely, and g. Rows n..ld of c are
 /// taken as zero whatever they hold.
@@ -130,10 +173,24 @@ pub fn gram<P: Precision<Native>>(
         }
         P::load_field::<1>(&parts[..P::PARTS]).0[0]
     };
-    let dot = |i: usize, y: &[P::V]| -> P::Scalar {
+    let masks = gram_masks::<P>(n, ld, c);
+    let words = if masks.is_empty() { 0 } else { full.div_ceil(64) };
+    let mask = |j: usize| &masks[j * words..(j + 1) * words];
+    let dot = |i: usize, y: &[P::V], active: &[u64]| -> P::Scalar {
         let mut a = <P::V as Lane>::acc0();
-        for (v, yv) in y[..full].iter().enumerate() {
-            <P::V as Lane>::acc_mut(&mut a, &load(i, v), yv);
+        if active.is_empty() {
+            for (v, yv) in y[..full].iter().enumerate() {
+                <P::V as Lane>::acc_mut(&mut a, &load(i, v), yv);
+            }
+        } else {
+            for (w, (&left, &right)) in mask(i).iter().zip(active).enumerate() {
+                let mut bits = left & right;
+                while bits != 0 {
+                    let v = w * 64 + bits.trailing_zeros() as usize;
+                    <P::V as Lane>::acc_mut(&mut a, &load(i, v), &y[v]);
+                    bits &= bits - 1;
+                }
+            }
         }
         if !tail.is_empty() {
             <P::V as Lane>::acc_mut(&mut a, &tail[i], &y[full]);
@@ -161,12 +218,12 @@ pub fn gram<P: Precision<Native>>(
             col[full] = tail[j];
         }
         for i in 0..=j {
-            let value = dot(i, col);
+            let value = dot(i, col, mask(j));
             for (q, part) in out.iter_mut().enumerate() {
                 part[i] = P::part(value, q);
             }
         }
-        *b = dot(j, &bv);
+        *b = dot(j, &bv, &[]);
     };
     if par {
         columns.par_bridge().for_each_init(buffer, fill);
