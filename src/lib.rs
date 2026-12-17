@@ -25,6 +25,9 @@
 //!   approximants' orders, the root test's radius, the ratio method and a recurrence for a conjugate pair;
 //! * [`locate`]: the nearest singularity of a series from its coefficients in f64, double-, quad- and octo-double:
 //!   its place, its exponent, real or one of a conjugate pair, and an error bar over the fit choices;
+//! * [`extrap`]: limits of sequences: Richardson's and Bulirsch and Stoer's extrapolation to a zero step, Wynn's
+//!   epsilon algorithm and Levin's transforms of partial sums, the exponent of a leading correction, and the
+//!   least-squares polynomial's limit;
 //! * [`equil`]: row and column scalings that equilibrate a matrix: Ruiz's iteration and Curtis and Reid's
 //!   least-squares scaling, with a floor that keeps negligible entries from steering it;
 //! * [`subspace`]: the weakest singular directions of the Jacobian, Newton's method with them removed from its steps,
@@ -75,6 +78,7 @@ pub mod circle;
 pub mod deflation;
 pub mod eig;
 pub mod equil;
+pub mod extrap;
 pub mod gcr;
 pub mod homotopy;
 pub mod kantorovich;
