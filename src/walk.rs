@@ -125,8 +125,9 @@ impl Report {
 /// The caller's side of [`walk`]
 pub trait Walk<P: Precision<Native>> {
     /// Solves F(z, p) = 0 from the prediction z, which the solution replaces. Returns Newton's first contraction
-    /// theta_0 ([`crate::NewtonReport::theta`]), or 0 where there is none to tell. An error, such as a Newton loop
-    /// that did not converge or a residual that cannot be formed at the prediction, refuses the step with that reason.
+    /// theta_0 ([`crate::NewtonReport::theta`]), or 0 where there is none to tell; one that is
+    /// not finite refuses the step. An error, such as a Newton loop that did not converge or a residual that cannot be
+    /// formed at the prediction, refuses the step with that reason.
     fn solve(&mut self, p: DD, z: &mut Vec<Vec<f64>>) -> Result<f64, String>;
 
     /// Whether to take the solved point `new`, at the distance `err` from its prediction. With [`Verdict::Again`] this
@@ -302,6 +303,9 @@ pub fn walk<P: Precision<Native>, W: Walk<P> + ?Sized>(
             let (err, _) = *first.get_or_insert_with(|| (w.distance(&pred, &new.z), theta));
             if !err.is_finite() || new.z[0].iter().any(|x| !x.is_finite()) {
                 break Some("the solution is not finite".into());
+            }
+            if !theta.is_finite() {
+                break Some(format!("Newton's first contraction is {theta}"));
             }
             match w.check(hist, &mut new, err)? {
                 Verdict::Take => break None,
