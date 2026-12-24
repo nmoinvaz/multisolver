@@ -1241,8 +1241,8 @@ fn weak_singularities_are_never_confidently_wrong() {
 /// * `bar-shrunk-weak` (bars x 1e-3): the noise-free series of W1 to W3 are confidently wrong in 6 of the 9 cells; **silent
 ///   on W3 in f64**, where the error is 0, and on W2 in double-double and quad-double, where the estimate of the noise
 ///   (2.1e-28 and 2.4e-54, the misfit of the model over the window, far above rounding) puts the bar above 1e3 times the
-///   error. Without the noise term it was silent on W3 in f64 only. On the weak series with noise it has nothing to flag:
-///   2699 of 2700 are `Unresolved`, and the one resolved is wrong already.
+///   error. Without the noise term it was silent on W3 in f64 only. `late_windows_report` counts what it flags on the weak
+///   series with noise.
 #[test]
 fn late_window_controls_fire() {
     let d6 = cases().into_iter().find(|c| c.id == "D6").unwrap();
@@ -1640,6 +1640,17 @@ fn noise_estimate_is_the_planted_noise() {
     }
 }
 
+/// the grids of the sweep: `LOCATE_SWEEP_GRIDS=default` or `191` for one of the two, both by default
+fn sweep_grids() -> Vec<(&'static str, Opts)> {
+    let all = vec![("default grid", Opts::default()), ("grid of #191", grid_191())];
+    match std::env::var("LOCATE_SWEEP_GRIDS").as_deref() {
+        Err(_) | Ok("both") => all,
+        Ok("default") => all.into_iter().take(1).collect(),
+        Ok("191") => all.into_iter().skip(1).collect(),
+        Ok(other) => panic!("LOCATE_SWEEP_GRIDS is both, default or 191, not {other}"),
+    }
+}
+
 /// the seeds of the sweep: `LOCATE_SWEEP_SEEDS=a-b`, 1-100 by default
 fn sweep_seeds() -> RangeInclusive<u64> {
     let var = std::env::var("LOCATE_SWEEP_SEEDS").unwrap_or_else(|_| "1-100".into());
@@ -1657,21 +1668,22 @@ fn slot(v: Verdict) -> usize {
 }
 
 /// The sweep of #206 with the noise term on (the default options) and off (`Opts::legacy()`, the same first orders), on
-/// both grids, at the amplitudes m = 1 ... 1e9, for the seeds `LOCATE_SWEEP_SEEDS` (1-100 by default; 101-300 is the
-/// held-out set): the counts of each cell with the signal on and off, the moves of each result from its old verdict to its
-/// new one, and the estimates of the noise over the planted noise. It passes when on both grids no cell breaks the sweep
-/// rule (at least 20 resolved results, at most 5% of them confidently wrong), and the estimates of the noise per lane,
-/// over the resolved results, have a median in [0.7, 1.4], a 5% quantile of at least 0.3 and a 95% quantile of at most 12.
-/// The controls: the estimates multiplied by 1e-3 and by 1e3 fail the second check. The control of the first (the options
-/// that only raise the cap) is in `weak_known_cells_keep_the_sweep_rule`. The full run is long (`cargo test --release
-/// --test locate weak_sweep -- --ignored --nocapture --test-threads 1`).
+/// both grids (`LOCATE_SWEEP_GRIDS` picks one), at the amplitudes m = 1 ... 1e9, for the seeds `LOCATE_SWEEP_SEEDS`
+/// (1-100 by default; 101-300 is the held-out set): the counts of each cell with the signal on and off, the moves of
+/// each result from its old verdict to its new one, and the estimates of the noise over the planted noise. It passes
+/// when on each grid no cell breaks the sweep rule (at least 20 resolved results, at most 5% of them confidently wrong),
+/// and the estimates of the noise per lane, over the resolved results, have a median in [0.7, 1.4], a 5% quantile of at
+/// least 0.3 and a 95% quantile of at most 12. The controls: the estimates multiplied by 1e-3 and by 1e3 fail the
+/// second check. The control of the first (the options that only raise the cap) is in
+/// `weak_known_cells_keep_the_sweep_rule`. The full run is long (`cargo test --release --test locate weak_sweep --
+/// --ignored --nocapture --test-threads 1`).
 #[test]
 #[ignore]
 fn weak_sweep() {
     let seeds = sweep_seeds();
     let mut breaks = Vec::new();
     let mut ratios: [Vec<f64>; 3] = Default::default();
-    for (name, on_opts) in [("default grid", Opts::default()), ("grid of #191", grid_191())] {
+    for (name, on_opts) in sweep_grids() {
         let off_opts = Opts {
             starts: on_opts.starts.clone(),
             ..Opts::legacy()
