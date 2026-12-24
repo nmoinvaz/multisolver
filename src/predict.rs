@@ -3,8 +3,8 @@
 //! through two solutions and their tangents dz/dp, and [`tangent`] gives dz/dp at a solution exactly, as order 1 of
 //! the branch's series ([`crate::anm`]): -J^-1 dF/dp with dF/dp from the residual's series, not a difference quotient.
 //!
-//! The weights are formed in the precision P from the parameters' exact differences (two f64 values differ by a
-//! double-double exactly), so a polynomial branch of degree below the number of points is reproduced to P's rounding.
+//! The weights are formed in the precision P from the parameters' differences (two f64 values differ by a double-double
+//! exactly), so a polynomial branch of degree below the number of points is reproduced to P's rounding.
 use crate::anm::series_with;
 use crate::gcr::recip;
 use crate::newton::{exact, Factored};
@@ -40,6 +40,13 @@ fn combine<P: Precision<Native>>(w: &[P::Scalar], zs: &[&[&[f64]]]) -> Vec<Vec<f
 /// The Lagrange polynomial through the points (p_i, z_i) evaluated at p, with z_i as P::PARTS part arrays: exact for
 /// a branch that is a polynomial of degree below the number of points. The p_i must differ.
 pub fn lagrange<P: Precision<Native>>(pts: &[(f64, &[&[f64]])], p: f64) -> Vec<Vec<f64>> {
+    let pts: Vec<(DD, &[&[f64]])> = pts.iter().map(|&(pi, z)| (DD::from_f64(pi), z)).collect();
+    lagrange_dd::<P>(&pts, DD::from_f64(p))
+}
+
+/// [`lagrange`] with double-double parameters, such as the decimal 0.1 to 32 digits or a sum of steps that no f64 holds
+pub fn lagrange_dd<P: Precision<Native>>(pts: &[(DD, &[&[f64]])], p: DD) -> Vec<Vec<f64>> {
+    let diff = |a: DD, b: DD| P::from_dd(a) - P::from_dd(b);
     let w: Vec<P::Scalar> = pts
         .iter()
         .enumerate()
@@ -47,9 +54,7 @@ pub fn lagrange<P: Precision<Native>>(pts: &[(f64, &[&[f64]])], p: f64) -> Vec<V
             pts.iter()
                 .enumerate()
                 .filter(|&(j, _)| j != i)
-                .fold(P::ONE, |t, (_, &(pj, _))| {
-                    t * diff::<P>(p, pj) * recip::<P>(diff::<P>(pi, pj))
-                })
+                .fold(P::ONE, |t, (_, &(pj, _))| t * diff(p, pj) * recip::<P>(diff(pi, pj)))
         })
         .collect();
     let zs: Vec<&[&[f64]]> = pts.iter().map(|&(_, z)| z).collect();
