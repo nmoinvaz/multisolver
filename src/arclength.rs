@@ -467,15 +467,14 @@ pub fn continuation<P: Precision<Native>, Fa: Family<P> + ?Sized, F: Factored<P>
     Ok(path)
 }
 
-/// The first step's contraction theta_0, the step rule's measure of the prediction's error. A damped first step (lambda
-/// < 1) with `accept_damped` gives the contraction its full step would have, (theta_0 - (1 - lambda)) / lambda^2 (at
-/// least 0): its simplified correction is (1 - lambda) dz plus a term of lambda^2 / 2 omega |dz|^2, so that theta_0 at
-/// lambda alone would refuse every step damped to lambda <= 1 - theta_max (Deuflhard 2004, section 3.3)
+/// The step rule's measure of the prediction's error: the first step's contraction, or its full step's when the caller
+/// accepts damped first steps ([`NewtonReport::first_contraction`]), since theta_0 at lambda alone would refuse every
+/// step damped to lambda <= 1 - theta_max
 fn first_contraction(rep: &NewtonReport, accept_damped: bool) -> f64 {
-    let theta = rep.theta.first().copied().unwrap_or(0.0);
-    match rep.scale.first() {
-        Some(&lam) if accept_damped && lam < 1.0 => ((theta - (1.0 - lam)) / (lam * lam)).max(0.0),
-        _ => theta,
+    if accept_damped {
+        rep.first_contraction()
+    } else {
+        rep.theta.first().copied().unwrap_or(0.0)
     }
 }
 

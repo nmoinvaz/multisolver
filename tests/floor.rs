@@ -292,6 +292,93 @@ fn floor_control_without_the_step_bound_stops_early() {
     }
 }
 
+/// `newton_quasi` on the coupled problem from `rel` off the root (tol 1e-28), with `max_updates` updates at most per
+/// factorization and the slow rule at `slow_steps`: (report, factorizations, state)
+fn slow_run(rel: f64, max_updates: usize, slow_steps: usize) -> (multisolver::NewtonReport, usize, Vec<Vec<f64>>) {
+    let pr = Roots::coupled();
+    let mut z = pr.start(rel);
+    let q = multisolver::quasi::QuasiOpts {
+        max_updates,
+        ..Default::default()
+    };
+    let o = NewtonOpts {
+        slow_steps,
+        max_iter: 60,
+        ..opts(1e-28, 10.0, Damping::Correction)
+    };
+    let f = |z: &[&[f64]]| multisolver::newton::exact::<multisolver::Double, _>(&pr, z, false);
+    let (rep, info) = multisolver::quasi::newton_quasi::<multisolver::Double, _, _>(&pr, &mut z, &o, &q, f).unwrap();
+    (rep, info.factorizations, z)
+}
+
+/// The slow rule. From 1000 times the root each Newton step cuts max |F| by 4. Pass, written before the first run:
+/// with the rule at 2 steps, `newton` and `newton_quasi` without updates stop at `Stop::Slow`, its cut in [3.9, 4.1],
+/// after 2 steps, while the control without the rule converges after more than 10. From 10% off the root the rule
+/// changes no bit of the run.
+#[test]
+fn slow_rule_stops_far_from_the_root_only() {
+    let with = |slow_steps, rel| {
+        let o = NewtonOpts {
+            slow_steps,
+            max_iter: 60,
+            ..opts(1e-28, 10.0, Damping::Correction)
+        };
+        dd_run(rel, &o).0
+    };
+    for (rep, off) in [
+        (with(2, 999.0), with(0, 999.0)),
+        (slow_run(999.0, 0, 2).0, slow_run(999.0, 0, 0).0),
+    ] {
+        println!(
+            "rule on {:?} after {} steps, off {:?} after {}",
+            rep.stop,
+            rep.scale.len(),
+            off.stop,
+            off.scale.len()
+        );
+        assert!(
+            matches!(rep.stop, Stop::Slow { cut } if (3.9..4.1).contains(&cut)),
+            "{rep:?}"
+        );
+        assert!(!rep.converged && rep.scale.len() == 2 && rep.fnorm.len() == 3);
+        assert!(off.converged && off.scale.len() > 10, "{off:?}");
+    }
+    let (on, off) = (slow_run(0.1, 40, 2), slow_run(0.1, 40, 0));
+    assert!(
+        on.0.converged && on.0.fnorm == off.0.fnorm && on.2 == off.2,
+        "{:?}",
+        on.0
+    );
+}
+
+/// Updates count toward the cut since the last new factors: from 1000 times the root with 2 updates at most per
+/// factorization, a new factorization and its updates together cut max |F| by more than 10. Pass: the rule at 2 steps
+/// changes no bit of the run, whose first four steps with new factors each cut by less than 10. The control is
+/// `slow_rule_stops_far_from_the_root_only`, without updates.
+#[test]
+fn slow_rule_counts_the_updates_cut() {
+    let (on, off) = (slow_run(999.0, 2, 2), slow_run(999.0, 2, 0));
+    let cuts: Vec<f64> = on.0.fnorm.windows(2).map(|f| f[0] / f[1]).collect();
+    println!("{:?}, {} factorizations, cuts {cuts:.1?}", on.0.stop, on.1);
+    assert!(on.0.converged && on.1 >= 4, "{:?}", on.0);
+    assert!((0..4).all(|i| cuts[3 * i] < 10.0));
+    assert!(on.0.fnorm == off.0.fnorm && on.2 == off.2);
+}
+
+/// The slow rule with a damping that has none is an error, not a run without the rule
+#[test]
+fn slow_rule_needs_the_correction_rule() {
+    for damping in [Damping::Residual, Damping::Armijo, Damping::Own] {
+        let pr = Roots::coupled();
+        let o = NewtonOpts {
+            slow_steps: 2,
+            ..opts(1e-28, 10.0, damping)
+        };
+        let e = newton::<multisolver::Double, _>(&pr, &mut pr.start(0.1), &o).unwrap_err();
+        assert!(e.contains("slow_steps"), "{e}");
+    }
+}
+
 /// the residuals' ladder (Jacobian formed and solved in double-double; 12 steps, then 6 chord steps per stage) on the
 /// coupled problem from 1e-3 off the root, tol 1e-110, its first `stages` stages
 fn residual_run(floor_cut: f64, stages: usize) -> (multisolver::ladder::LadderReport, f64) {

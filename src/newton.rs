@@ -99,6 +99,12 @@ pub struct NewtonOpts {
     /// the floor rule's bound on the step, max |dz| over the unknowns (absolute, from the hi parts): a larger step is
     /// far from the solution, where a small cut is the damping's, not the floor's (default 1e-12)
     pub floor_dz: f64,
+    /// The slow rule of the correction rule's loops, for a solve that is worth its cost only near a solution, as a
+    /// continuation's is: this many steps in a row with new factors, each cutting max |F| by less than 10 while max |dz|
+    /// is above `floor_dz`, end the run unconverged ([`Stop::Slow`]), before the next factorization. 0 (the default)
+    /// turns the rule off. Steps with factors formed earlier are not counted; the count starts anew once max |F| is 10
+    /// times below its value where the last new factors were formed.
+    pub slow_steps: usize,
     /// Newton steps at most; a step retried with new factors, after old ones gained too little, counts once
     pub max_iter: usize,
     /// the correction rule's smallest lambda is 2^-max_halvings, below which it stops, not converged; the residual
@@ -121,6 +127,7 @@ impl Default for NewtonOpts {
             tol_dz: 0.0,
             floor_cut: 0.0,
             floor_dz: 1e-12,
+            slow_steps: 0,
             max_iter: 20,
             max_halvings: 10,
             lambda0: 1.0,
@@ -143,6 +150,8 @@ pub enum Stop {
     /// was taken when it lowered max |F| (cut > 1) and left out when the damping refused it. Max |F| at the end, the
     /// last of [`NewtonReport::fnorm`], is the floor reached, and [`NewtonReport::error_estimate`] the error there.
     Floor { cut: f64, dz: f64 },
+    /// the slow rule ([`NewtonOpts::slow_steps`]): the last step cut max |F| by only `cut`, and was taken
+    Slow { cut: f64 },
     /// the correction rule, or the trial's own correction rule, found no acceptable lambda above 2^-max_halvings
     Refused,
     /// a residual that is not finite, at the row [`NewtonReport::non_finite_row`]
@@ -185,6 +194,18 @@ impl NewtonReport {
     /// with J frozen at 4 it tends to half the error. None with the residual rule or without a step.
     pub fn error_estimate(&self) -> Option<f64> {
         self.dz_bar.last().copied()
+    }
+
+    /// The first step's contraction theta_0, a measure of the start's distance from the solution; 0 without a step or a
+    /// contraction. A first step damped to lambda < 1 gives the contraction its full step would have, (theta_0 - (1 -
+    /// lambda)) / lambda^2 (at least 0): its simplified correction is (1 - lambda) dz plus a term of lambda^2 / 2 omega
+    /// |dz|^2 (Deuflhard 2004, section 3.3).
+    pub fn first_contraction(&self) -> f64 {
+        let theta = self.theta.first().copied().unwrap_or(0.0);
+        match self.scale.first() {
+            Some(&lam) if lam < 1.0 => ((theta - (1.0 - lam)) / (lam * lam)).max(0.0),
+            _ => theta,
+        }
     }
 
     pub(crate) fn new() -> Self {
@@ -305,6 +326,9 @@ pub(crate) fn check_opts(opts: &NewtonOpts) -> Result<(), String> {
             "newton: floor_cut must be finite and floor_dz non-negative, not {} and {}",
             opts.floor_cut, opts.floor_dz
         ));
+    }
+    if opts.slow_steps > 0 && opts.damping != Damping::Correction {
+        return Err("newton: slow_steps is a rule of the correction rule's loops".into());
     }
     if let Scaling::Iterates { floor } = opts.scaling {
         // a normal floor keeps every 1 / w_i finite
@@ -775,6 +799,43 @@ pub(crate) fn slow<P: Precision<Native>>(opts: &NewtonOpts, f0: f64, f1: f64, dz
     (opts.floor_cut > 0.0 && f1.is_finite() && f1 > opts.tol && small).then(|| (cut, max_abs::<P>(dz)))
 }
 
+/// The cut of max |F| below which a step is slow ([`NewtonOpts::slow_steps`])
+const SLOW_CUT: f64 = 10.0;
+
+/// The slow rule's count ([`NewtonOpts::slow_steps`]): the slow steps with new factors in a row, and max |F| where the
+/// last new factors were formed
+#[derive(Default)]
+pub(crate) struct SlowCount {
+    row: usize,
+    from: f64,
+}
+
+impl SlowCount {
+    /// Counts a step taken from max |F| = f0 to f1 with corrections dz, its factors formed at its iterate (`fresh`) or
+    /// earlier, and returns the stop when the rule ends the run
+    pub(crate) fn step<P: Precision<Native>>(
+        &mut self,
+        opts: &NewtonOpts,
+        (f0, f1): (f64, f64),
+        dz: &[P::Scalar],
+        fresh: bool,
+    ) -> Option<Stop> {
+        if opts.slow_steps == 0 {
+            return None;
+        }
+        if fresh {
+            self.from = f0;
+        }
+        let cut = self.from / f1;
+        if cut >= SLOW_CUT || f1 <= opts.tol || max_abs::<P>(dz) <= opts.floor_dz {
+            self.row = 0;
+        } else if fresh {
+            self.row += 1;
+        }
+        (fresh && self.row >= opts.slow_steps).then_some(Stop::Slow { cut })
+    }
+}
+
 /// The error-oriented global Newton method (Deuflhard 2004, section 3.3.3): the prediction `lambda = min(1,
 /// |dz_prev| |dz_bar_prev| lambda_prev / (|dz_bar_prev - dz| |dz|))`, the trial's estimate `mu = lambda^2 |dz| / (2
 /// |dz_bar - (1 - lambda) dz|)`, a trial accepted when `theta < 1 - lambda / 4` and otherwise retried at
@@ -802,6 +863,7 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
     let mut passes = 0;
     // whether this iterate's step was already retried: one retry per iterate
     let mut retried = false;
+    let mut slow_count = SlowCount::default();
     while passes < opts.max_iter {
         passes += 1;
         let fmax = max_abs::<P>(&f);
@@ -885,6 +947,12 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
                 }
                 _ => {}
             }
+        }
+        let fnew = max_abs::<P>(&f);
+        if let Some(stop) = slow_count.step::<P>(opts, (fmax, fnew), &t.dz, fresh) {
+            rep.fnorm.push(fnew);
+            rep.stop = stop;
+            return Ok(rep);
         }
         prev = Some((t.dz, t.bar, t.lam));
     }
