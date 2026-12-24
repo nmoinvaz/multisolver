@@ -471,7 +471,9 @@ fn sweep_seeds() -> (u64, u64) {
         .filter(|v| !v.is_empty())
         .map_or((1, 100), |v| {
             let (a, b) = v.split_once("..").expect("LOCATE_ROUNDING_SEEDS=a..b");
-            (a.parse().unwrap(), b.parse().unwrap())
+            let (a, b): (u64, u64) = (a.parse().unwrap(), b.parse().unwrap());
+            assert!(a <= b, "LOCATE_ROUNDING_SEEDS={v}: the first seed is past the last");
+            (a, b)
         })
 }
 
@@ -616,7 +618,33 @@ fn selected_cells() -> Vec<(Series, Lane, Col)> {
         env_list("LOCATE_ROUNDING_LANES"),
         env_list("LOCATE_ROUNDING_COLS"),
     );
-    all_cells()
+    if let Some((i, n)) = shard {
+        assert!(i < n, "LOCATE_ROUNDING_SHARD={i}/{n}: needs i < n");
+    }
+    let all = all_cells();
+    let known = |name: &str, list: &Option<Vec<String>>, mut names: Vec<String>| {
+        names.sort();
+        names.dedup();
+        for x in list.iter().flatten() {
+            assert!(names.contains(x), "{name}: {x} is none of {names:?}");
+        }
+    };
+    known(
+        "LOCATE_ROUNDING_SERIES",
+        &series,
+        all.iter().map(|(s, _, _)| s.id.to_owned()).collect(),
+    );
+    known(
+        "LOCATE_ROUNDING_LANES",
+        &lanes,
+        all.iter().map(|(_, l, _)| l.name().to_owned()).collect(),
+    );
+    known(
+        "LOCATE_ROUNDING_COLS",
+        &cols,
+        all.iter().map(|(_, _, c)| c.name()).collect(),
+    );
+    let v: Vec<_> = all
         .into_iter()
         .enumerate()
         .filter(|(i, _)| shard.is_none_or(|(s, n)| i % n == s))
@@ -626,7 +654,9 @@ fn selected_cells() -> Vec<(Series, Lane, Col)> {
                 && lanes.as_ref().is_none_or(|v| v.iter().any(|x| x == l.name()))
                 && cols.as_ref().is_none_or(|v| v.iter().any(|x| *x == c.name()))
         })
-        .collect()
+        .collect();
+    assert!(!v.is_empty(), "the shard and the filters select no cell");
+    v
 }
 
 fn cell_line(ser: &Series, lane: Lane, col: Col, delta: f64, n: &Counts, secs: f64) -> String {
