@@ -1,7 +1,7 @@
 //! The singularity locator on planted series with known answers, in f64 (K = 30 orders), double-double (K = 60) and
 //! quad-double (K = 120). The pass criteria were fixed before the first run (negative-mass-raw, I191-rpi5/README.md); those
 //! of the later windows and of the series with noise, an entire function or a weak singularity at the end of this file, in
-//! I206-mac/README.md.
+//! I206-mac/README.md, and those of the noise term of the bar (`Opts::noise_factor`) in I251-dh170/README.md.
 //!
 //! A planted series is the sum of parts c (1 - u / s)^alpha (a conjugate pair of parts, 2 Re of one, when Im s > 0),
 //! with the coefficient recurrence c_k = c_(k-1) (k - 1 - alpha) / (k s) evaluated in the lane's arithmetic, then
@@ -43,6 +43,7 @@
 //! (README, "Controls"); each feeds a check of this table a wrong input and must fail it.
 use multisolver::locate::{locate, locate_at, Kind, Location, Model, Opts, Real};
 use multisolver::multidouble::{dd::DD, qd::QD};
+use std::ops::RangeInclusive;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Lane {
@@ -483,9 +484,8 @@ fn print_row(r: &Row) {
     );
 }
 
-/// All cells of the table: every criterion holds in each of the 23 gated cases in each of the 3 lanes (N3 is printed),
-/// except D6 in f64, which is **NOT MET** (criterion 1, the kind; see `d6_f64_is_not_met`): 68 of the 69 gated cells meet
-/// all four criteria, with the default grid of first orders 0.2 ... 0.8 K as with that of #191 (0.2 ... 0.6 K).
+/// All cells of the table: every criterion holds in each of the 23 gated cases in each of the 3 lanes (N3 is printed): all
+/// 69 gated cells meet all four criteria, D6 in f64 among them (see `d6_f64_is_met`), under the default options.
 #[test]
 fn planted_suite() {
     let mut bad = Vec::new();
@@ -493,7 +493,7 @@ fn planted_suite() {
         for lane in [Lane::F64, Lane::Dd, Lane::Qd] {
             let r = run(&case, lane);
             print_row(&r);
-            if case.gated && !(case.id == "D6" && lane == Lane::F64) && !failed(&r).is_empty() {
+            if case.gated && !failed(&r).is_empty() {
                 bad.push(format!("{} {:?}: {:?}", r.id, r.lane, failed(&r)));
             }
         }
@@ -501,25 +501,23 @@ fn planted_suite() {
     assert!(bad.is_empty(), "failed cells:\n{}", bad.join("\n"));
 }
 
-/// D6 in f64 (alpha = 1e-8, dressed, K = 30) is **NOT MET** with the windows at 0.7 K and 0.8 K either. On the grid of #191
-/// (0.2 ... 0.6 K) none starts where the dressing's coefficients have fallen below the singular ones and the locator said
-/// `Unresolved` with an error of s of 0.41 (criteria 1, 2 and 4 failed). With the late windows it chooses the ratio model
-/// at first order 24 (0.8 K), degree 1 and locates s to 2e-4 (tolerance 1e-2) and alpha to 1e-2 (0.1), the bars cover and
-/// are useful (criteria 2, 3 and 4 hold), but the bar of s is 5.3% of |s|, above the 5% of `max_rel_bar`: the kind is
-/// `Unresolved` and criterion 1 fails. `max_rel_bar` is not changed to make the cell pass. This test records what the
-/// locator does there; it does not meet the criteria, and the PR and the notes report the cell as NOT MET.
+/// D6 in f64 (alpha = 1e-8, dressed, K = 30) meets criteria 1 to 4: the locator chooses the ratio model at first order 24
+/// (0.8 K), degree 1 and locates s to 2e-4 (tolerance 1e-2) and alpha to 1e-2 (0.1); the bars cover and are useful; the bar
+/// of s is 5.3% of |s|, above the 5% that `Opts::legacy()` resolves and below the 10% of the default, and the noise term of
+/// the bar is far below the bar of the neighbors there. The control `legacy-off` (no noise term, 5% of |s|) fails exactly
+/// criterion 1, the kind: `Unresolved`.
 #[test]
-fn d6_f64_is_not_met() {
+fn d6_f64_is_met() {
     let case = cases().into_iter().find(|c| c.id == "D6").unwrap();
     let r = run(&case, Lane::F64);
     print_row(&r);
-    assert_eq!(failed(&r), vec!["1 kind"], "D6 f64 changed");
-    assert_eq!(r.kind, Kind::Unresolved);
-    assert!(r.bar_s_rel > 0.05, "the bar is above the resolution limit");
-    assert!(
-        r.err_s < r.tol_s && r.err_a < r.tol_a,
-        "the location is within the tolerances"
-    );
+    assert!(failed(&r).is_empty(), "D6 f64 fails {:?}", failed(&r));
+    assert_eq!(r.kind, Kind::Real);
+    assert!(r.bar_s_rel > 0.05, "the bar is above the resolution limit of the legacy options");
+    let off = run_with(&case, Lane::F64, &Opts::legacy());
+    print_row(&off);
+    assert_eq!(failed(&off), vec!["1 kind"], "control did not fire: legacy-off");
+    assert_eq!(off.kind, Kind::Unresolved);
 }
 
 /// the six controls of the README on one cell
@@ -688,7 +686,8 @@ fn controls_fire() {
 }
 
 /// FNV-1a over the bits of one result: the kind and the model, s, alpha (every part, peeled off as f64 roundings of the
-/// remainders), the bars and the cell. A NaN is mixed as one pattern: its payload is the platform's.
+/// remainders), the bars, the cell and the estimate of the noise when the noise term is on. A NaN is mixed as one pattern:
+/// its payload is the platform's.
 fn fold<T: Real>(h: &mut u64, loc: &multisolver::locate::Location<T>) {
     let mut mix = |x: f64| {
         let x = if x.is_nan() { f64::NAN } else { x };
@@ -712,6 +711,9 @@ fn fold<T: Real>(h: &mut u64, loc: &multisolver::locate::Location<T>) {
     mix(n.alpha_bar);
     mix(loc.first as f64);
     mix(loc.degree as f64);
+    if loc.noise != 0.0 {
+        mix(loc.noise);
+    }
 }
 
 /// `fold` of a locate that may have found nothing
@@ -722,77 +724,77 @@ fn fold_opt<T: Real>(h: &mut u64, loc: Option<&multisolver::locate::Location<T>>
     }
 }
 
-/// the results of the series of #206 in one lane under the default options: the noise-only series of seeds 1 to 10, the
-/// three entire functions and the weak singularities at m = 10, seeds 1 to 10; `flip` changes the lowest bit of coefficient
-/// 20 of the f64 noise-only series of seed 1
-fn fold_late<T: Real>(h: &mut u64, lane: Lane, flip: bool) {
-    let opts = Opts::default();
+/// the results of the series of #206 in one lane: the noise-only series of seeds 1 to 10, the three entire functions and the
+/// weak singularities at m = 10, seeds 1 to 10; `flip` changes the lowest bit of coefficient 20 of the f64 noise-only
+/// series of seed 1
+fn fold_late<T: Real>(h: &mut u64, lane: Lane, opts: &Opts, flip: bool) {
     for seed in 1..=10u64 {
         let mut c = noise_only_series::<T>(lane, seed);
         if flip && seed == 1 {
             let x = c[20].to_f64();
             c[20] = c[20] + T::from_f64(f64::from_bits(x.to_bits() + 1) - x);
         }
-        fold_opt(h, locate(&c, &opts).as_ref());
+        fold_opt(h, locate(&c, opts).as_ref());
     }
     for which in 0..3 {
-        fold_opt(h, locate(&entire_series::<T>(which, lane.k()), &opts).as_ref());
+        fold_opt(h, locate(&entire_series::<T>(which, lane.k()), opts).as_ref());
     }
     for (index, w) in WEAK.iter().enumerate() {
         for seed in 1..=10u64 {
             let c = weak_series::<T>(w, index as u64, lane, seed, 10.0, Wrong::default());
-            fold_opt(h, locate(&c, &opts).as_ref());
+            fold_opt(h, locate(&c, opts).as_ref());
         }
     }
 }
 
-/// the fingerprint of the locator's results on every cell of the table and on the series of #206; `flip_d3` changes the
-/// lowest bit of coefficient 20 of the f64 series of D3 (the first choice, coefficient 10 of P1, left the fingerprint
+/// the fingerprint of the locator's results under `opts` on every cell of the table and on the series of #206; `flip_d3`
+/// changes the lowest bit of coefficient 20 of the f64 series of D3 (the first choice, coefficient 10 of P1, left the fingerprint
 /// unchanged: the pure pole's results do not move by one ulp of a coefficient; I191-rpi5 dev_12), `flip_noise` that of the
 /// f64 noise-only series of seed 1 by one part in 2^52 of its coefficient 20
-fn fingerprint(flip_d3: bool, flip_noise: bool) -> u64 {
+fn fingerprint(opts: &Opts, flip_d3: bool, flip_noise: bool) -> u64 {
     let mut h = 0xCBF2_9CE4_8422_2325u64;
     for case in cases().iter() {
         for lane in LANES {
-            let opts = Opts::default();
             match lane {
                 Lane::F64 => {
                     let mut c = series::<f64>(case, lane, lane.k(), Wrong::default());
                     if flip_d3 && case.id == "D3" {
                         c[20] = f64::from_bits(c[20].to_bits() + 1);
                     }
-                    fold(&mut h, &locate(&c, &opts).unwrap());
+                    fold(&mut h, &locate(&c, opts).unwrap());
                 }
                 Lane::Dd => fold(
                     &mut h,
-                    &locate(&series::<DD>(case, lane, lane.k(), Wrong::default()), &opts).unwrap(),
+                    &locate(&series::<DD>(case, lane, lane.k(), Wrong::default()), opts).unwrap(),
                 ),
                 Lane::Qd => fold(
                     &mut h,
-                    &locate(&series::<QD>(case, lane, lane.k(), Wrong::default()), &opts).unwrap(),
+                    &locate(&series::<QD>(case, lane, lane.k(), Wrong::default()), opts).unwrap(),
                 ),
             }
         }
     }
-    fold_late::<f64>(&mut h, Lane::F64, flip_noise);
-    fold_late::<DD>(&mut h, Lane::Dd, false);
-    fold_late::<QD>(&mut h, Lane::Qd, false);
+    fold_late::<f64>(&mut h, Lane::F64, opts, flip_noise);
+    fold_late::<DD>(&mut h, Lane::Dd, opts, false);
+    fold_late::<QD>(&mut h, Lane::Qd, opts, false);
     h
 }
 
 /// The results are bitwise the same on every backend of multidouble and every target: the fingerprint of the whole table
-/// and of the series of #206 (noise only, entire, weak) equals the constant recorded from the default build on aarch64,
-/// and the build with `--features portable` gives the same constant. The controls: one f64 coefficient of D3 changed in
-/// its lowest bit changes the fingerprint, so does one coefficient of a noise-only series, and so does a quad-double result
-/// changed by 2^-70 of its remainder below the leading part, which the f64 rounding of that remainder does not see.
+/// and of the series of #206 (noise only, entire, weak) under the default options equals the constant recorded from the
+/// default build on x86-64 (fedora, dh170), and the build with `--features portable` gives the same constant. The controls:
+/// one f64 coefficient of D3 changed in its lowest bit changes the fingerprint, so does one coefficient of a noise-only
+/// series, and so does a quad-double result changed by 2^-70 of its remainder below the leading part, which the f64
+/// rounding of that remainder does not see.
 #[test]
 fn bitwise_across_backends() {
-    const EXPECTED: u64 = 0x8fcf_fd3b_32ed_2d42;
-    let h = fingerprint(false, false);
+    const EXPECTED: u64 = 0xcc8a_555f_c5d8_543f;
+    let opts = Opts::default();
+    let h = fingerprint(&opts, false, false);
     println!("fingerprint {h:#018x}");
     assert_eq!(h, EXPECTED, "the fingerprint of the table changed");
-    assert_ne!(fingerprint(true, false), h, "control did not fire: D3");
-    assert_ne!(fingerprint(false, true), h, "control did not fire: noise only");
+    assert_ne!(fingerprint(&opts, true, false), h, "control did not fire: D3");
+    assert_ne!(fingerprint(&opts, false, true), h, "control did not fire: noise only");
     let case = &cases()[0];
     let loc = locate(
         &series::<QD>(case, Lane::Qd, Lane::Qd.k(), Wrong::default()),
@@ -808,6 +810,20 @@ fn bitwise_across_backends() {
     fold(&mut a, &loc);
     fold(&mut b, &low);
     assert_ne!(a, b, "control did not fire: a quad-double's low parts");
+}
+
+/// `Opts::legacy()` is the locator of #206: its fingerprint is the constant of that locator (0x8fcf_fd3b_32ed_2d42, recorded
+/// on the main branch before the noise term), so the noise term off changes no bit of any result. The controls: one
+/// coefficient of D3 changed in its lowest bit changes it, and so does the default options' noise term.
+#[test]
+fn legacy_is_the_locator_of_206() {
+    const LEGACY: u64 = 0x8fcf_fd3b_32ed_2d42;
+    let legacy = Opts::legacy();
+    let h = fingerprint(&legacy, false, false);
+    println!("fingerprint {h:#018x}");
+    assert_eq!(h, LEGACY, "the legacy locator changed");
+    assert_ne!(fingerprint(&legacy, true, false), LEGACY, "control did not fire: D3");
+    assert_ne!(fingerprint(&Opts::default(), false, false), LEGACY, "control did not fire: the noise term");
 }
 
 /// Windows no fit can take give None, without overflow or a panic: a first order past K, degrees of usize::MAX and
@@ -908,6 +924,8 @@ struct Out {
     bar_a: f64,
     /// |s| of the located singularity
     radius: f64,
+    /// the estimate of the noise of the coefficients (0 when the noise term is off)
+    noise: f64,
 }
 
 /// the result of a locate against a truth (re, im, alpha), if it has one
@@ -932,6 +950,7 @@ fn out<T: Real>(loc: Option<Location<T>>, truth: Option<(f64, f64, f64)>) -> Opt
         bar_s: n.bar,
         bar_a: n.alpha_bar,
         radius: n.radius(),
+        noise: l.noise,
     })
 }
 
@@ -1067,13 +1086,33 @@ struct Counts {
     wrong_seeds: Vec<u64>,
     /// the result of each confidently wrong one
     wrong_detail: Vec<String>,
+    /// the verdict of each seed, in the order of the seeds
+    verdicts: Vec<Verdict>,
+    /// of the resolved results, the estimate of the noise over the planted noise
+    noise_ratios: Vec<f64>,
 }
 
 fn weak_counts(index: usize, m: f64, lane: Lane, opts: &Opts, bar_scale: f64) -> Counts {
+    weak_counts_over(1..=100, index, m, lane, opts, bar_scale)
+}
+
+fn weak_counts_over(
+    seeds: RangeInclusive<u64>,
+    index: usize,
+    m: f64,
+    lane: Lane,
+    opts: &Opts,
+    bar_scale: f64,
+) -> Counts {
     let mut n = Counts::default();
-    for seed in 1..=100u64 {
+    for seed in seeds {
         let o = in_lane!(lane, weak_out(index, lane, seed, m, Wrong::default(), opts));
-        match verdict(o, bar_scale) {
+        let v = verdict(o, bar_scale);
+        n.verdicts.push(v);
+        if let (Some(o), Verdict::Right | Verdict::ConfidentlyWrong) = (o, v) {
+            n.noise_ratios.push(o.noise / lane.delta());
+        }
+        match v {
             Verdict::NoLocation => n.none += 1,
             Verdict::Unresolved => n.unresolved += 1,
             Verdict::Right => {
@@ -1157,25 +1196,36 @@ fn weak_wrong(opts: &Opts) -> Vec<(&'static str, f64, Lane, u64)> {
     wrong
 }
 
-/// Weak singularities (criterion 6) is **NOT MET**. The real singularities W1 (alpha -1 at s = 1.25), W2 (-1/2 at -0.8) and
-/// W3 (1/2 at 1) with noise, the root mean square of their coefficients 1, 10 and 100 times that of the noise, 100 seeds in
-/// each of the three lanes (2700 series), were to be never confidently wrong: each result `Unresolved`, or a `Real` whose
-/// error of s is within its bar (a `Pair`, or a `Real` whose error is above its bar, fails; a `None` is counted and does
-/// not). One result is: W3 at m = 100 in f64, seed 14, `Real` by the ratio model at first order 6, degree 1, s located at
-/// 0.874 for 1 with a bar of 0.027. It is the only resolved result of the 2700 on the default grid, and the same on the grid
-/// of #191 (where W2 at m = 100 in f64 has one right result too). This test records it: it passes while that cell is the
-/// only confidently wrong one and fails when another is, or when it is not wrong any more (then the verdict of the
-/// criterion changes and this test with it). The error of alpha against its bar is printed. The thresholds are not changed
-/// to make the cell pass. Controls (`late_window_controls_fire`): a series planted at 1.1 s and checked against s fails the
-/// check, and so do bars shrunk a thousand times on the series without noise.
+/// Weak singularities (criterion 6 of #206). The real singularities W1 (alpha -1 at s = 1.25), W2 (-1/2 at -0.8) and W3
+/// (1/2 at 1) with noise, the root mean square of their coefficients 1, 10 and 100 times that of the noise, 100 seeds in
+/// each of the three lanes (2700 series), are never confidently wrong: each result `Unresolved`, or a `Real` whose error
+/// of s is within its bar (a `Pair`, or a `Real` whose error is above its bar, fails; a `None` is counted and does not).
+/// Under `Opts::legacy()` one result is: W3 at m = 100 in f64, seed 14, `Real` by the ratio model at first order 6, degree
+/// 1, s located at 0.874 for 1 with a bar of 0.031; under the default options it is `Unresolved` or covered. The controls:
+/// `Opts::legacy()` finds that one result and no other, and so do the options that only raise the cap (`max_rel_bar` 0.10
+/// and 0.20, `noise_factor` 0): the cell is `Real` with its error above its bar.
 #[test]
-fn weak_singularities_are_confidently_wrong_only_at_the_known_cell() {
+fn weak_singularities_are_never_confidently_wrong() {
     let wrong = weak_wrong(&Opts::default());
+    assert!(wrong.is_empty(), "confidently wrong weak series: {wrong:?}");
+    let known = (2, Lane::F64, 14, 100.0);
+    let at = |opts: &Opts| weak_out::<f64>(known.0, known.1, known.2, known.3, Wrong::default(), opts);
+    println!("W3 m 100 f64 seed 14: {:?}", at(&Opts::default()));
+    assert_ne!(verdict(at(&Opts::default()), 1.0), Verdict::ConfidentlyWrong);
     assert_eq!(
-        wrong,
+        weak_wrong(&Opts::legacy()),
         vec![("W3", 100.0, Lane::F64, 14)],
-        "the confidently wrong weak series changed"
+        "control did not fire: legacy"
     );
+    for cap in [0.10, 0.20] {
+        let o = at(&Opts {
+            max_rel_bar: cap,
+            noise_factor: 0.0,
+            ..Opts::default()
+        });
+        println!("W3 m 100 f64 seed 14, cap {cap}, no noise term: {o:?}");
+        assert_eq!(verdict(o, 1.0), Verdict::ConfidentlyWrong, "control did not fire: cap {cap}");
+    }
 }
 
 /// The controls of the late windows, each on the cells its development run (`late_windows_report`, I206-mac dev_03; README
@@ -1185,10 +1235,14 @@ fn weak_singularities_are_confidently_wrong_only_at_the_known_cell() {
 /// * `planted-resolved`: the pole of P1, fed to the check of `noise_only_is_unresolved`, is `Real` in the three lanes;
 /// * `loose-bar` (`max_rel_bar` 1e300): the check of the noise-only series fails on 100 of 100 in each lane and that of the
 ///   entire functions on 3 of 3;
+/// * `cap-open` (no noise term, `max_rel_bar` 3.0): the check of the noise-only series fails on at least one series and
+///   that of the entire functions on at least one, in each lane;
 /// * `wrong-location`: the series of W1 to W3 without noise planted at 1.1 s is confidently wrong in the 9 cells;
-/// * `bar-shrunk-weak` (bars x 1e-3): the noise-free series of W1 to W3 are confidently wrong in 8 of the 9 cells; **silent
-///   on W3 in f64**, where the error is 0. On the weak series with noise it has nothing to flag: 2699 of 2700 are
-///   `Unresolved`, and the one resolved is wrong already.
+/// * `bar-shrunk-weak` (bars x 1e-3): the noise-free series of W1 to W3 are confidently wrong in 6 of the 9 cells; **silent
+///   on W3 in f64**, where the error is 0, and on W2 in double-double and quad-double, where the estimate of the noise
+///   (2.1e-28 and 2.4e-54, the misfit of the model over the window, far above rounding) puts the bar above 1e3 times the
+///   error. Without the noise term it was silent on W3 in f64 only. On the weak series with noise it has nothing to flag:
+///   2699 of 2700 are `Unresolved`, and the one resolved is wrong already.
 #[test]
 fn late_window_controls_fire() {
     let d6 = cases().into_iter().find(|c| c.id == "D6").unwrap();
@@ -1220,6 +1274,22 @@ fn late_window_controls_fire() {
             .count();
         assert_eq!(n, 3, "loose-bar on the entire functions {lane:?}");
     }
+    let open = Opts {
+        max_rel_bar: 3.0,
+        noise_factor: 0.0,
+        ..Opts::default()
+    };
+    for lane in LANES {
+        let noise = (1..=100u64)
+            .filter(|&seed| !is_unresolved(&in_lane!(lane, noise_only_out(lane, seed, &open))))
+            .count();
+        let entire = (0..3)
+            .filter(|&which| !is_unresolved(&in_lane!(lane, entire_out(which, lane, &open))))
+            .count();
+        println!("cap-open {lane:?}: not Unresolved on {noise} of 100 noise-only, {entire} of 3 entire");
+        assert!(noise > 0, "cap-open on the noise-only series {lane:?}");
+        assert!(entire > 0, "cap-open on the entire functions {lane:?}");
+    }
     let shifted = Wrong {
         sigma_scale: 0.1,
         alpha_shift: 0.0,
@@ -1244,15 +1314,22 @@ fn late_window_controls_fire() {
                 "the series without noise is located: {} {lane:?}: {o:?}",
                 w.id
             );
-            if verdict(o, 1e-3) != Verdict::ConfidentlyWrong {
+            let shrunk = verdict(o, 1e-3);
+            if let Some(o) = o {
+                println!(
+                    "{} {lane:?} without noise: error {:.1e} bar {:.1e} estimate of the noise {:.1e}, bars x 1e-3: {shrunk:?}",
+                    w.id, o.err_s, o.bar_s, o.noise
+                );
+            }
+            if shrunk != Verdict::ConfidentlyWrong {
                 silent.push((w.id, lane));
             }
         }
     }
     assert_eq!(
         silent,
-        vec![("W3", Lane::F64)],
-        "bar-shrunk-weak fires on all cells but one"
+        vec![("W2", Lane::Dd), ("W2", Lane::Qd), ("W3", Lane::F64)],
+        "bar-shrunk-weak fires on all cells but three"
     );
 }
 
@@ -1268,6 +1345,7 @@ fn d6_grid_report() {
     };
     for (name, opts) in [
         ("default 0.2 ... 0.8", Opts::default()),
+        ("legacy, 0.2 ... 0.8", Opts::legacy()),
         ("#191 0.2 ... 0.6", grid_191()),
         ("without 0.8, 0.2 ... 0.7", starts(&[0.2, 0.3, 0.4, 0.5, 0.6, 0.7])),
         ("0.7 and 0.8 only", starts(&[0.7, 0.8])),
@@ -1387,24 +1465,249 @@ fn pole_out<T: Real>(lane: Lane) -> Option<Out> {
     out(locate(&c, &Opts::default()), Some((2.0, 0.0, -1.0)))
 }
 
-/// The amplitude at which a weak singularity is resolved: the table of `weak_singularities_are_never_confidently_wrong`
-/// at m = 3 ... 1e9, under both grids; reported, not a gate:
-/// `cargo test --release --test locate weak_sweep -- --ignored --nocapture`.
+/// The cost of the noise term: the time of `locate` over the series of the 24 planted cases in each lane with the noise
+/// term on (the default options) and off (`Opts::legacy()`), the least of five passes of each, and the change in percent.
+/// The times move with the load of the machine: `cargo test --release --test locate locate_cost_report -- --ignored
+/// --nocapture --test-threads 1`.
 #[test]
 #[ignore]
-fn weak_sweep() {
-    for (name, opts) in [("default grid", Opts::default()), ("grid of #191", grid_191())] {
-        println!("== {name}");
-        for (index, w) in WEAK.iter().enumerate() {
-            for m in [1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1e3, 1e4, 1e6, 1e9] {
-                for lane in LANES {
-                    let n = weak_counts(index, m, lane, &opts, 1.0);
-                    println!(
-                        "{} m {m:>6e} {lane:?}: unresolved {:>3} right {:>3} (alpha covered {:>3}) wrong {:>3} none {:>3} wrong seeds {:?}",
-                        w.id, n.unresolved, n.right, n.alpha_covered, n.wrong, n.none, n.wrong_seeds
-                    );
-                }
+fn locate_cost_report() {
+    fn pass<T: Real>(series: &[Vec<T>], opts: &Opts) -> f64 {
+        let start = std::time::Instant::now();
+        for c in series {
+            std::hint::black_box(locate(c, opts));
+        }
+        start.elapsed().as_secs_f64()
+    }
+    fn times<T: Real>(lane: Lane) -> (f64, f64) {
+        let series: Vec<Vec<T>> = cases()
+            .iter()
+            .map(|case| series::<T>(case, lane, lane.k(), Wrong::default()))
+            .collect();
+        let (mut off, mut on) = (f64::INFINITY, f64::INFINITY);
+        for _ in 0..5 {
+            off = off.min(pass(&series, &Opts::legacy()));
+            on = on.min(pass(&series, &Opts::default()));
+        }
+        (off, on)
+    }
+    for lane in LANES {
+        let (off, on) = in_lane!(lane, times(lane));
+        println!("{lane:?}: off {off:.4} s, on {on:.4} s, {:+.1} %", 100.0 * (on / off - 1.0));
+    }
+}
+
+/// the amplitudes of the sweep
+const SWEEP_AMPLITUDES: [f64; 10] = [1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1e3, 1e4, 1e6, 1e9];
+
+/// a cell of the sweep: (index of the singularity in `WEAK`, amplitude, lane)
+type SweepCell = (usize, f64, Lane);
+
+fn sweep_cells() -> Vec<SweepCell> {
+    let mut cells = Vec::new();
+    for index in 0..WEAK.len() {
+        for m in SWEEP_AMPLITUDES {
+            for lane in LANES {
+                cells.push((index, m, lane));
             }
         }
     }
+    cells
+}
+
+/// the cells of #206's sweep in which `Opts::legacy()` has a confidently wrong result in more than one series, or at the
+/// cell of #206 (W3, f64, m = 100): W1 f64 1e3, W3 f64 1e2, W3 double-double 3e2 and 1e3, W3 quad-double 1e3
+const KNOWN_CELLS: [SweepCell; 5] = [
+    (0, 1e3, Lane::F64),
+    (2, 1e2, Lane::F64),
+    (2, 3e2, Lane::Dd),
+    (2, 1e3, Lane::Dd),
+    (2, 1e3, Lane::Qd),
+];
+
+fn print_counts(label: &str, cell: &SweepCell, n: &Counts) {
+    let (index, m, lane) = cell;
+    println!(
+        "{} m {m:>6e} {lane:?} {label}: resolved {:>3} right {:>3} wrong {:>3} unresolved {:>3} none {:>3} (alpha covered {:>3}) wrong seeds {:?}",
+        WEAK[*index].id,
+        n.right + n.wrong,
+        n.right,
+        n.wrong,
+        n.unresolved,
+        n.none,
+        n.alpha_covered,
+        n.wrong_seeds
+    );
+}
+
+/// the cells that break the rule of the sweep: at least 20 resolved results, more than 5% of them confidently wrong
+fn sweep_breaks(rows: &[(SweepCell, Counts)]) -> Vec<String> {
+    rows.iter()
+        .filter(|(_, n)| n.right + n.wrong >= 20 && 20 * n.wrong > n.right + n.wrong)
+        .map(|((index, m, lane), n)| {
+            format!(
+                "{} m {m:e} {lane:?}: {} of {} resolved are wrong",
+                WEAK[*index].id,
+                n.wrong,
+                n.right + n.wrong
+            )
+        })
+        .collect()
+}
+
+/// The sweep rule (criterion 4 of the noise term of the bar): in every cell (singularity, amplitude, lane) with at least
+/// 20 resolved results over the seeds 1 ... 100, at most 5% of the resolved results are confidently wrong. Checked here on
+/// the five cells in which `Opts::legacy()` had a confidently wrong result in more than one series or at the cell of #206
+/// (`KNOWN_CELLS`), on the default grid; `weak_sweep` checks all 90 cells on both grids. The controls: the same check
+/// fails `Opts::legacy()` (W3 quad-double at m = 1e3 has 12 wrong of 28 resolved), and the options that only raise the cap
+/// (`max_rel_bar` 0.10 and 0.20, `noise_factor` 0).
+#[test]
+fn weak_known_cells_keep_the_sweep_rule() {
+    let breaks = |opts: &Opts| {
+        let rows: Vec<(SweepCell, Counts)> = KNOWN_CELLS
+            .iter()
+            .map(|cell| {
+                let (index, m, lane) = *cell;
+                let n = weak_counts(index, m, lane, opts, 1.0);
+                print_counts("", cell, &n);
+                (*cell, n)
+            })
+            .collect();
+        sweep_breaks(&rows)
+    };
+    let on = breaks(&Opts::default());
+    assert!(on.is_empty(), "cells that break the sweep rule:\n{}", on.join("\n"));
+    let legacy = breaks(&Opts::legacy());
+    println!("legacy breaks: {legacy:?}");
+    assert!(!legacy.is_empty(), "control did not fire: legacy");
+    for cap in [0.10, 0.20] {
+        let cap_only = breaks(&Opts {
+            max_rel_bar: cap,
+            noise_factor: 0.0,
+            ..Opts::default()
+        });
+        println!("cap {cap} without the noise term breaks: {cap_only:?}");
+        assert!(!cap_only.is_empty(), "control did not fire: cap {cap}");
+    }
+}
+
+/// the q-quantile of the values (nearest rank), NaN for none
+fn quantile(v: &[f64], q: f64) -> f64 {
+    let mut v = v.to_vec();
+    v.sort_by(f64::total_cmp);
+    v.get(((v.len().max(1) - 1) as f64 * q).round() as usize).copied().unwrap_or(f64::NAN)
+}
+
+/// the lanes in which the estimates of the noise over the planted noise are off: the median outside 0.7 ... 1.4, the 5%
+/// quantile below 0.3 or the 95% quantile above 12 (a NaN fails)
+fn noise_check(ratios: &[Vec<f64>; 3]) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (lane, v) in LANES.iter().zip(ratios) {
+        let (lo, med, hi) = (quantile(v, 0.05), quantile(v, 0.5), quantile(v, 0.95));
+        println!("noise estimate over planted, {lane:?}: {} resolved, 5% {lo:.3} median {med:.3} 95% {hi:.3}", v.len());
+        let good = (0.7..=1.4).contains(&med) && lo >= 0.3 && hi <= 12.0;
+        if !good {
+            bad.push(format!("{lane:?}: 5% {lo:.3} median {med:.3} 95% {hi:.3}"));
+        }
+    }
+    bad
+}
+
+/// The estimate of the noise, on planted series (criterion 8 on series with a planted noise): the weak series of W1 to W3
+/// at m = 1000, seeds 1 ... 20, so 60 in each lane, carry additive noise of the planted size delta, and the median over
+/// them of `Location::noise` over delta is in [0.7, 1.4] in each lane. The controls: the estimates multiplied by 1e-3 and
+/// by 1e3 fail the check, and so does `Opts::legacy()`, whose estimate is 0.
+#[test]
+fn noise_estimate_is_the_planted_noise() {
+    let median = |opts: &Opts, scale: f64, lane: Lane| {
+        let mut v = Vec::new();
+        for index in 0..WEAK.len() {
+            for seed in 1..=20u64 {
+                let o = in_lane!(lane, weak_out(index, lane, seed, 1e3, Wrong::default(), opts)).unwrap();
+                v.push(scale * o.noise / lane.delta());
+            }
+        }
+        quantile(&v, 0.5)
+    };
+    let ok = |m: f64| (0.7..=1.4).contains(&m);
+    for lane in LANES {
+        let m = median(&Opts::default(), 1.0, lane);
+        println!("noise estimate over planted, {lane:?}, m = 1000: median {m:.3}");
+        assert!(ok(m), "the median of the noise estimate over the planted noise in {lane:?} is {m}");
+        assert!(!ok(median(&Opts::default(), 1e-3, lane)), "control did not fire: estimate-low {lane:?}");
+        assert!(!ok(median(&Opts::default(), 1e3, lane)), "control did not fire: estimate-high {lane:?}");
+        assert!(!ok(median(&Opts::legacy(), 1.0, lane)), "control did not fire: legacy {lane:?}");
+    }
+}
+
+/// the seeds of the sweep: `LOCATE_SWEEP_SEEDS=a-b`, 1-100 by default
+fn sweep_seeds() -> RangeInclusive<u64> {
+    let var = std::env::var("LOCATE_SWEEP_SEEDS").unwrap_or_else(|_| "1-100".into());
+    let (a, b) = var.split_once('-').expect("LOCATE_SWEEP_SEEDS is a-b");
+    a.parse().unwrap()..=b.parse().unwrap()
+}
+
+fn slot(v: Verdict) -> usize {
+    match v {
+        Verdict::Right => 0,
+        Verdict::ConfidentlyWrong => 1,
+        Verdict::Unresolved => 2,
+        Verdict::NoLocation => 3,
+    }
+}
+
+/// The sweep of #206 with the noise term on (the default options) and off (`Opts::legacy()`, the same first orders), on
+/// both grids, at the amplitudes m = 1 ... 1e9, for the seeds `LOCATE_SWEEP_SEEDS` (1-100 by default; 101-300 is the
+/// held-out set): the counts of each cell with the signal on and off, the moves of each result from its old verdict to its
+/// new one, and the estimates of the noise over the planted noise. It passes when on both grids no cell breaks the sweep
+/// rule (at least 20 resolved results, at most 5% of them confidently wrong), and the estimates of the noise per lane,
+/// over the resolved results, have a median in [0.7, 1.4], a 5% quantile of at least 0.3 and a 95% quantile of at most 12.
+/// The controls: the estimates multiplied by 1e-3 and by 1e3 fail the second check. The control of the first (the options
+/// that only raise the cap) is in `weak_known_cells_keep_the_sweep_rule`. The full run is long (`cargo test --release
+/// --test locate weak_sweep -- --ignored --nocapture --test-threads 1`).
+#[test]
+#[ignore]
+fn weak_sweep() {
+    let seeds = sweep_seeds();
+    let mut breaks = Vec::new();
+    let mut ratios: [Vec<f64>; 3] = Default::default();
+    for (name, on_opts) in [("default grid", Opts::default()), ("grid of #191", grid_191())] {
+        let off_opts = Opts {
+            starts: on_opts.starts.clone(),
+            ..Opts::legacy()
+        };
+        println!("== {name}: starts {:?}, seeds {seeds:?}", on_opts.starts);
+        let (mut on_rows, mut off_rows) = (Vec::new(), Vec::new());
+        let mut moves = [[0usize; 4]; 4];
+        for cell in sweep_cells() {
+            let (index, m, lane) = cell;
+            let on = weak_counts_over(seeds.clone(), index, m, lane, &on_opts, 1.0);
+            let off = weak_counts_over(seeds.clone(), index, m, lane, &off_opts, 1.0);
+            print_counts("on ", &cell, &on);
+            print_counts("off", &cell, &off);
+            for (old, new) in off.verdicts.iter().zip(&on.verdicts) {
+                moves[slot(*old)][slot(*new)] += 1;
+            }
+            ratios[LANES.iter().position(|&l| l == lane).unwrap()].extend(&on.noise_ratios);
+            on_rows.push((cell, on));
+            off_rows.push((cell, off));
+        }
+        println!("moves of the verdict, old (rows) to new (columns), {name}:");
+        println!("{:>20} {:>6} {:>6} {:>10} {:>5}", "", "right", "wrong", "unresolved", "none");
+        for (row, label) in ["right", "confidently wrong", "unresolved", "none"].iter().enumerate() {
+            let r = moves[row];
+            println!("{label:>20} {:>6} {:>6} {:>10} {:>5}", r[0], r[1], r[2], r[3]);
+        }
+        println!("cells that break the sweep rule, signal off: {:?}", sweep_breaks(&off_rows));
+        let on_breaks = sweep_breaks(&on_rows);
+        println!("cells that break the sweep rule, signal on: {on_breaks:?}");
+        breaks.extend(on_breaks.into_iter().map(|b| format!("{name}: {b}")));
+    }
+    let bad = noise_check(&ratios);
+    let scaled = |f: f64| -> [Vec<f64>; 3] { ratios.clone().map(|v| v.iter().map(|x| f * x).collect()) };
+    let (low, high) = (noise_check(&scaled(1e-3)), noise_check(&scaled(1e3)));
+    assert!(!low.is_empty(), "control did not fire: estimate-low");
+    assert!(!high.is_empty(), "control did not fire: estimate-high");
+    assert!(breaks.is_empty(), "cells that break the sweep rule:\n{}", breaks.join("\n"));
+    assert!(bad.is_empty(), "the noise estimate is off in {bad:?}");
 }

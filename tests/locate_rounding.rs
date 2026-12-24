@@ -383,6 +383,7 @@ fn options(mu: Mutation) -> Opts {
     match mu {
         Mutation::LooseBar => Opts {
             max_rel_bar: 1e300,
+            noise_factor: 0.0,
             ..Opts::default()
         },
         _ => Opts::default(),
@@ -933,7 +934,7 @@ fn a2_null_series_are_unresolved() {
 /// * `shift-s` and `flip-sign`: P1, P2 and the planted cells (at least 95 resolved and at least 95 wrong in each of W1p,
 ///   W2p, W3p);
 /// * `shrink-bar`: the planted cells have at least 50 wrong in at least one of the three;
-/// * `loose-bar`: E1, E2, E3 and N0 have 100 resolved of 100 each;
+/// * `loose-bar` (no largest bar and no noise term): E1, E2, E3 and N0 have 100 resolved of 100 each;
 /// * `xi-scaled`: P3; `drop-noise`: P4; `rate-loose`: P5.
 #[test]
 fn controls_fire() {
