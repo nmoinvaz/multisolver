@@ -1622,7 +1622,7 @@ fn weak_known_cells_keep_the_sweep_rule() {
     assert!(!faint.is_empty(), "control did not fire: noise-faint");
 }
 
-/// the q-quantile of the values (nearest rank), NaN for none
+/// the value at index round((n - 1) q) of the sorted values, NaN for none
 fn quantile(v: &[f64], q: f64) -> f64 {
     let mut v = v.to_vec();
     v.sort_by(f64::total_cmp);
