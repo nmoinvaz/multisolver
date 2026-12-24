@@ -28,8 +28,8 @@
 //! problem do not depend on the units of its unknowns.
 use crate::gcr::recip;
 use crate::newton::{
-    axpy, check_opts, correction_step, slow, weights, wnorm, Damping, Factored, NewtonOpts, NewtonReport, Prev, Stop,
-    Trial,
+    axpy, check_opts, correction_step, slow, weights, wnorm, Damping, Factored, NewtonOpts, NewtonReport, Prev,
+    SlowCount, Stop, Trial,
 };
 use crate::prec::{first_non_finite, max_abs, parts};
 use crate::Problem;
@@ -121,6 +121,7 @@ pub fn newton_quasi<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P
     let mut up: Option<Updates<P, F>> = None;
     // the iterate before z, for the damped steps' weights; z itself at the start
     let mut zp = z.clone();
+    let mut slow_count = SlowCount::default();
     for _ in 0..opts.max_iter {
         let fmax = max_abs::<P>(&f);
         rep.fnorm.push(fmax);
@@ -161,6 +162,7 @@ pub fn newton_quasi<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P
                 zp = std::mem::replace(z, zt);
                 f = ft;
                 u.v = v;
+                slow_count.step::<P>(opts, (fmax, max_abs::<P>(&f)), &u.s[k + 1], false);
                 if opts.tol_dz > 0.0 && nv <= opts.tol_dz {
                     rep.fnorm.push(max_abs::<P>(&f));
                     rep.converged = true;
@@ -213,6 +215,12 @@ pub fn newton_quasi<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P
                     return Ok((rep, info));
                 }
             }
+        }
+        let fnew = max_abs::<P>(&f);
+        if let Some(stop) = slow_count.step::<P>(opts, (fmax, fnew), &t.dz, true) {
+            rep.fnorm.push(fnew);
+            rep.stop = stop;
+            return Ok((rep, info));
         }
         let r: Option<Vec<P::Scalar>> = w
             .as_ref()
