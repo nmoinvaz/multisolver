@@ -1203,7 +1203,8 @@ fn weak_wrong(opts: &Opts) -> Vec<(&'static str, f64, Lane, u64)> {
 /// Under `Opts::legacy()` one result is: W3 at m = 100 in f64, seed 14, `Real` by the ratio model at first order 6, degree
 /// 1, s located at 0.874 for 1 with a bar of 0.031; under the default options it is `Unresolved` or covered. The controls:
 /// `Opts::legacy()` finds that one result and no other, and so do the options that only raise the cap (`max_rel_bar` 0.10
-/// and 0.20, `noise_factor` 0): the cell is `Real` with its error above its bar.
+/// and 0.20, `noise_factor` 0) and a noise term a thousand times too small (`noise_factor` 2e-3): the cell is `Real` with
+/// its error above its bar.
 #[test]
 fn weak_singularities_are_never_confidently_wrong() {
     let wrong = weak_wrong(&Opts::default());
@@ -1226,6 +1227,12 @@ fn weak_singularities_are_never_confidently_wrong() {
         println!("W3 m 100 f64 seed 14, cap {cap}, no noise term: {o:?}");
         assert_eq!(verdict(o, 1.0), Verdict::ConfidentlyWrong, "control did not fire: cap {cap}");
     }
+    let faint = at(&Opts {
+        noise_factor: 2e-3,
+        ..Opts::default()
+    });
+    println!("W3 m 100 f64 seed 14, noise factor 2e-3: {faint:?}");
+    assert_eq!(verdict(faint, 1.0), Verdict::ConfidentlyWrong, "control did not fire: noise-faint");
 }
 
 /// The controls of the late windows, each on the cells its development run (`late_windows_report`, I206-mac dev_03; README
@@ -1559,8 +1566,8 @@ fn sweep_breaks(rows: &[(SweepCell, Counts)]) -> Vec<String> {
 /// 20 resolved results over the seeds 1 ... 100, at most 5% of the resolved results are confidently wrong. Checked here on
 /// the five cells in which `Opts::legacy()` had a confidently wrong result in more than one series or at the cell of #206
 /// (`KNOWN_CELLS`), on the default grid; `weak_sweep` checks all 90 cells on both grids. The controls: the same check
-/// fails `Opts::legacy()` (W3 quad-double at m = 1e3 has 12 wrong of 28 resolved), and the options that only raise the cap
-/// (`max_rel_bar` 0.10 and 0.20, `noise_factor` 0).
+/// fails `Opts::legacy()` (W3 quad-double at m = 1e3 has 12 wrong of 28 resolved), the options that only raise the cap
+/// (`max_rel_bar` 0.10 and 0.20, `noise_factor` 0), and a noise term a thousand times too small (`noise_factor` 2e-3).
 #[test]
 fn weak_known_cells_keep_the_sweep_rule() {
     let breaks = |opts: &Opts| {
@@ -1589,6 +1596,12 @@ fn weak_known_cells_keep_the_sweep_rule() {
         println!("cap {cap} without the noise term breaks: {cap_only:?}");
         assert!(!cap_only.is_empty(), "control did not fire: cap {cap}");
     }
+    let faint = breaks(&Opts {
+        noise_factor: 2e-3,
+        ..Opts::default()
+    });
+    println!("noise factor 2e-3 breaks: {faint:?}");
+    assert!(!faint.is_empty(), "control did not fire: noise-faint");
 }
 
 /// the q-quantile of the values (nearest rank), NaN for none
