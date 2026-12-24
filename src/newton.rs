@@ -932,8 +932,10 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
             rep.stop = Stop::TolDz;
             return Ok(rep);
         }
+        let fnew = max_abs::<P>(&f);
+        // counted before the floor rule's early ends, since a step with old factors can start the count anew
+        let slow_stop = slow_count.step::<P>(opts, (fmax, fnew), &t.dz, fresh);
         if t.lam == 1.0 {
-            let fnew = max_abs::<P>(&f);
             match slow::<P>(opts, fmax, fnew, &t.dz) {
                 Some(_) if !fresh => {
                     src.stale();
@@ -948,8 +950,7 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
                 _ => {}
             }
         }
-        let fnew = max_abs::<P>(&f);
-        if let Some(stop) = slow_count.step::<P>(opts, (fmax, fnew), &t.dz, fresh) {
+        if let Some(stop) = slow_stop {
             rep.fnorm.push(fnew);
             rep.stop = stop;
             return Ok(rep);

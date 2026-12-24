@@ -250,8 +250,67 @@ fn a_contraction_that_is_not_a_number_refuses_the_step() {
     assert!(go(f64::INFINITY).reached(), "control did not fire");
 }
 
+/// Each point is solved twice, and past p = 1.3 the second solve leaves a NaN in the state's last part alone. Pass: the
+/// walk stops below 1.3 and says that the solution was not finite. The control, without the NaN, reaches 2.
+#[test]
+fn a_nan_in_a_lower_part_of_a_later_solve_refuses_the_step() {
+    struct Twice {
+        b: Poly,
+        lost: f64,
+        /// the solves at the present parameter, 1 or 2
+        solved: usize,
+    }
+    impl Walk<Quad> for Twice {
+        fn solve(&mut self, p: DD, z: &mut Vec<Vec<f64>>) -> Result<f64, String> {
+            self.solved = self.solved % 2 + 1;
+            let theta = Walk::<Quad>::solve(&mut self.b, p, z)?;
+            if self.solved == 2 && p.hi > self.lost {
+                z[3][0] = f64::NAN;
+            }
+            Ok(theta)
+        }
+        fn check(&mut self, _: &mut [Point], _: &mut Point, _: f64) -> Result<Verdict, String> {
+            Ok(if self.solved == 1 {
+                Verdict::Again
+            } else {
+                Verdict::Take
+            })
+        }
+    }
+    let go = |lost: f64| {
+        let mut w = Twice {
+            b: poly(2),
+            lost,
+            solved: 0,
+        };
+        let mut hist = w.b.hist::<Quad>(&[0.0]);
+        walk::<Quad, _>(&mut w, &mut hist, dd(2.0), &WalkOpts::default()).unwrap()
+    };
+    let rep = go(1.3);
+    println!("{}", rep.end);
+    assert!(matches!(&rep.end, End::StepTooSmall { p, why, .. } if p.hi <= 1.3 && why.contains("not finite")));
+    assert!(go(f64::INFINITY).reached(), "control did not fire");
+}
+
+/// A next step is at least half the last one, also where the last is an odd multiple of the smallest: from a step of
+/// three units with a contraction far above the target it is two units, not one
+#[test]
+fn a_step_shrinks_by_half_at_most() {
+    let mut b = Poly { theta: 1e9, ..poly(2) };
+    let mut hist = b.hist::<Double>(&[0.0]);
+    let opts = WalkOpts {
+        order: 1,
+        step: 0.75,
+        step_min: 0.25,
+        ..Default::default()
+    };
+    let rep = walk::<Double, _>(&mut b, &mut hist, dd(8.0), &opts).unwrap();
+    assert_eq!((rep.taken[0].step, rep.taken[0].next), (0.75, 0.5));
+    assert!(rep.taken.iter().all(|t| t.next >= 0.5 * t.step));
+}
+
 /// The settings and histories the walk rejects: a history that runs against the direction of travel, an empty one,
-/// a smallest step above the longest, a NaN target, and states of different lengths, as a change of grid that moves
+/// a smallest step above the longest or below 2^-52 of it, a NaN target, and states of different lengths, as a change of grid that moves
 /// only the last state leaves them. The control: the same walk without the fault runs.
 #[test]
 fn faulty_calls_are_errors() {
@@ -280,6 +339,13 @@ fn faulty_calls_are_errors() {
     assert!(run(&[0.25, 0.0], d).is_err());
     assert!(run(&[], d).is_err());
     assert!(run(&[0.0], WalkOpts { step_min: 2.0, ..d }).is_err());
+    let tiny = |step_min| WalkOpts {
+        step: 1.0,
+        step_min,
+        ..d
+    };
+    assert!(run(&[0.0], tiny(2f64.powi(-64))).is_err());
+    assert!(run(&[0.0], tiny(2f64.powi(-52))).unwrap().reached());
     assert!(run(
         &[0.0],
         WalkOpts {

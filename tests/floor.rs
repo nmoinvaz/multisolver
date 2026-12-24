@@ -5,7 +5,7 @@
 use multisolver::ladder::{jacobian_ladder, newton_ladder, residual_ladder, Prec, Solve, Stage};
 use multisolver::multidouble::linalg::ld_for;
 use multisolver::multidouble::od::OD;
-use multisolver::newton::{newton, Damping, NewtonOpts, Stop};
+use multisolver::newton::{newton, newton_with_source, Damping, Hooks, NewtonOpts, Source, Stop};
 use multisolver::prec::nan_max;
 use multisolver::{Native, Precision, Problem, DD};
 use std::cell::Cell;
@@ -363,6 +363,55 @@ fn slow_rule_counts_the_updates_cut() {
     assert!(on.0.converged && on.1 >= 4, "{:?}", on.0);
     assert!((0..4).all(|i| cuts[3 * i] < 10.0));
     assert!(on.0.fnorm == off.0.fnorm && on.2 == off.2);
+}
+
+/// Steps with old factors count toward the cut too. From 1000 times the root every step cuts max |F| by 4, and the
+/// source gives the Jacobian at each iterate but calls every second one old, so that two steps cut by 16. Pass, written
+/// before the first run: the rule at 2 steps changes no bit of the run. The control is a source that calls every one
+/// new, whose run stops at `Stop::Slow`.
+#[test]
+fn slow_rule_counts_the_cut_of_old_factors() {
+    struct Labels<'a> {
+        pr: &'a Roots,
+        every: bool,
+        old: bool,
+    }
+    impl Source<multisolver::Double, multisolver::newton::Exact<multisolver::Double>> for Labels<'_> {
+        fn get(&mut self, z: &[&[f64]]) -> Result<(multisolver::newton::Exact<multisolver::Double>, bool), String> {
+            let fresh = self.every || !self.old;
+            self.old = fresh;
+            multisolver::newton::exact::<multisolver::Double, _>(self.pr, z, false).map(|f| (f, fresh))
+        }
+        fn stale(&mut self) {
+            self.old = false;
+        }
+    }
+    let run = |slow_steps, every| {
+        let pr = Roots::coupled();
+        let mut z = pr.start(999.0);
+        let o = NewtonOpts {
+            slow_steps,
+            max_iter: 60,
+            ..opts(1e-28, 10.0, Damping::Correction)
+        };
+        let old = false;
+        let mut src = Labels { pr: &pr, every, old };
+        let rep = newton_with_source::<multisolver::Double, _, _>(&pr, &mut z, &o, &mut src, Hooks::default()).unwrap();
+        (rep, z)
+    };
+    let (on, off, control) = (run(2, false), run(0, false), run(2, true));
+    println!(
+        "{:?} after {} steps; control {:?}",
+        on.0.stop,
+        on.0.scale.len(),
+        control.0.stop
+    );
+    assert!(
+        on.0.converged && on.0.fnorm == off.0.fnorm && on.1 == off.1,
+        "{:?}",
+        on.0
+    );
+    assert!(matches!(control.0.stop, Stop::Slow { .. }), "control did not fire");
 }
 
 /// The first contraction of a damped first step is its full step's, one that is NaN stays NaN (`f64::max` would make it
