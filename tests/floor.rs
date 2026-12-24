@@ -365,6 +365,22 @@ fn slow_rule_counts_the_updates_cut() {
     assert!(on.0.fnorm == off.0.fnorm && on.2 == off.2);
 }
 
+/// The first contraction of a damped first step is its full step's, one that is NaN stays NaN (`f64::max` would make it
+/// 0), and a report without a step gives 0
+#[test]
+fn first_contraction_keeps_a_nan() {
+    let (mut rep, _, _) = dd_run(0.1, &opts(1e-28, 10.0, Damping::Correction));
+    assert!(rep.scale[0] == 1.0 && rep.first_contraction() == rep.theta[0]);
+    (rep.scale[0], rep.theta[0]) = (0.5, 0.75);
+    assert_eq!(rep.first_contraction(), 1.0);
+    rep.theta[0] = 0.25;
+    assert_eq!(rep.first_contraction(), 0.0);
+    rep.theta[0] = f64::NAN;
+    assert!(rep.first_contraction().is_nan());
+    rep.theta.clear();
+    assert_eq!(rep.first_contraction(), 0.0);
+}
+
 /// The slow rule with a damping that has none is an error, not a run without the rule
 #[test]
 fn slow_rule_needs_the_correction_rule() {

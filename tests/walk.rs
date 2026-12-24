@@ -65,11 +65,12 @@ fn solved(pr: &impl Problem<Double>, z: &mut Vec<Vec<f64>>, tol: f64, steps: &mu
 const N: usize = 5;
 
 /// The branch z_i(p) = sum_(d <= deg) c_id p^d, whose solve writes the solution and gives `theta` times the prediction's
-/// error as Newton's contraction. The check takes every point, or refuses those past `wall`.
+/// error as Newton's contraction, NaN past `lost`. The check takes every point, or refuses those past `wall`.
 struct Poly {
     deg: usize,
     wall: f64,
     theta: f64,
+    lost: f64,
 }
 
 /// c_id, from 1/7 to 5/7
@@ -104,6 +105,9 @@ impl Poly {
 impl<P: Precision<Native>> Walk<P> for Poly {
     fn solve(&mut self, p: DD, z: &mut Vec<Vec<f64>>) -> Result<f64, String> {
         let pred = std::mem::replace(z, self.at::<P>(p));
+        if p.hi > self.lost {
+            return Ok(f64::NAN);
+        }
         Ok(self.theta * Walk::<P>::distance(self, &pred, z))
     }
     fn check(&mut self, _hist: &mut [Point], new: &mut Point, _err: f64) -> Result<Verdict, String> {
@@ -119,6 +123,7 @@ fn poly(deg: usize) -> Poly {
         deg,
         wall: f64::INFINITY,
         theta: 0.0,
+        lost: f64::INFINITY,
     }
 }
 
@@ -226,6 +231,23 @@ fn a_refusal_ends_the_walk_with_its_place_and_reason() {
     assert_eq!(rep.refused.last().unwrap().step, unit);
     let (far, _) = go(3.0);
     assert!(far.reached() && !says(&far), "control did not fire");
+}
+
+/// A solve whose contraction is NaN past p = 1.3, its solution finite. With no target of the error (the default) the
+/// step law would take the longest step after it. Pass: no point past 1.3 is taken, and the walk says that the
+/// contraction was NaN. The control is the same walk without the NaN, which reaches 2.
+#[test]
+fn a_contraction_that_is_not_a_number_refuses_the_step() {
+    let go = |lost: f64| {
+        let mut b = Poly { lost, ..poly(4) };
+        let mut hist = b.hist::<Double>(&[0.0]);
+        walk::<Double, _>(&mut b, &mut hist, dd(2.0), &WalkOpts::default()).unwrap()
+    };
+    let rep = go(1.3);
+    println!("{}", rep.end);
+    assert!(matches!(&rep.end, End::StepTooSmall { p, why, .. } if p.hi <= 1.3 && why.contains("NaN")));
+    assert!(rep.taken.iter().all(|t| t.p.hi <= 1.3 && t.theta.is_finite()));
+    assert!(go(f64::INFINITY).reached(), "control did not fire");
 }
 
 /// The settings and histories the walk rejects: a history that runs against the direction of travel, an empty one,

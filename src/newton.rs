@@ -203,7 +203,7 @@ impl NewtonReport {
     pub fn first_contraction(&self) -> f64 {
         let theta = self.theta.first().copied().unwrap_or(0.0);
         match self.scale.first() {
-            Some(&lam) if lam < 1.0 => ((theta - (1.0 - lam)) / (lam * lam)).max(0.0),
+            Some(&lam) if lam < 1.0 => nan_max((theta - (1.0 - lam)) / (lam * lam), 0.0),
             _ => theta,
         }
     }
