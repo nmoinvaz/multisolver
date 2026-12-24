@@ -28,6 +28,13 @@
 //! is floored at a few units of the rounding of the arithmetic. Of the two models the one with the smaller
 //! disagreement wins, and an estimate whose bar exceeds `max_rel_bar` of |s| is [`Kind::Unresolved`].
 //!
+//! The bar also carries the noise of the series. The additive noise of the coefficients is estimated from the equation
+//! error of the chosen cell over its top rows, the cell is fitted again to 32 copies of the series with that much
+//! noise added, and `noise_factor` times the 90 % quantile of the response of s (and of alpha) is added to the bar in
+//! quadrature. A cell that the neighbors agree on but that moves with the noise at the level of the noise is no longer
+//! resolved. The estimate counts noise of one size on every coefficient: noise that grows with the coefficient is
+//! underestimated on the low orders. `noise_factor` 0 turns the term off.
+//!
 //! The coefficients are taken in a variable scaled so that the radius is of order one; the locator needs c_(k-1) != 0
 //! (a series in u^2 for an even function), and the orders K of the series should be at least 12.
 //!
@@ -110,6 +117,20 @@ pub struct Opts {
     pub bar_factor: f64,
     /// the largest bar, as a fraction of |s|, of a resolved singularity
     pub max_rel_bar: f64,
+    /// the response of the chosen cell to the noise of the series enters the bar as this many times the 90 % quantile,
+    /// added in quadrature; 0 turns the noise term off and skips its fits
+    pub noise_factor: f64,
+}
+
+impl Opts {
+    /// the settings without the noise term: the bar of the neighbors alone, resolved up to 5 % of |s|
+    pub fn legacy() -> Self {
+        Opts {
+            max_rel_bar: 0.05,
+            noise_factor: 0.0,
+            ..Opts::default()
+        }
+    }
 }
 
 impl Default for Opts {
@@ -119,7 +140,8 @@ impl Default for Opts {
             ratio_degrees: (1..=9).collect(),
             three_term_degrees: (2..=9).collect(),
             bar_factor: 2.0,
-            max_rel_bar: 0.05,
+            max_rel_bar: 0.10,
+            noise_factor: 2.0,
         }
     }
 }
@@ -162,6 +184,9 @@ pub struct Location<T> {
     /// of one exponent, which is what a pair is, so a value above the bars says the three-term model fits poorly; 0
     /// otherwise
     pub skew: f64,
+    /// the noise of the coefficients, estimated from the equation error of the chosen cell over its top rows: an
+    /// rms in the arithmetic of the series, in f64; 0 when `noise_factor` is 0
+    pub noise: f64,
 }
 
 /// sqrt(x^2 + y^2) by IEEE operations only, scaled against overflow: std's `hypot` is the platform's libm, whose
@@ -494,20 +519,133 @@ fn unique_firsts(k: usize, starts: &[f64]) -> Vec<usize> {
     f
 }
 
+/// the rows of the chosen window, at most this many from the top, whose equation error estimates the noise
+const NOISE_ROWS: usize = 6;
+/// the copies of the series, each with the estimated noise added, that the chosen cell is fitted to again
+const NOISE_COPIES: usize = 32;
+/// the rank of the 90 % quantile among `NOISE_COPIES` sorted responses (the 29th smallest)
+const NOISE_RANK: usize = 29;
+
+fn horner<T: Real>(b: &[T], x: T) -> T {
+    b[..b.len() - 1].iter().rev().fold(b[b.len() - 1], |v, &bj| v * x + bj)
+}
+
+/// The additive noise of the coefficients, as the rms of the equation error of the fit of one cell over the top
+/// `NOISE_ROWS` rows of its window (each residual over the norm of its row's weights), taken in the arithmetic of the
+/// series; None where the fit fails or a residual is not finite. The early rows are left out: they carry the
+/// truncation error of the model, which on a decaying series is far above the noise.
+fn noise_estimate<T: Real>(c: &[T], model: Model, first: usize, degree: usize) -> Option<f64> {
+    let last = c.len() - 1;
+    let one = T::from_f64(1.0);
+    let mut resid: Vec<f64> = Vec::new();
+    match model {
+        Model::Ratio => {
+            let b = ratio_fit(c, first, degree)?;
+            for k in (last + 1).saturating_sub(NOISE_ROWS).max(first.max(2))..=last {
+                let f = horner(&b, one / T::from_f64(k as f64));
+                let w = f.to_f64();
+                resid.push(((c[k] - f * c[k - 1]).to_f64() / (1.0 + w * w).sqrt()).abs());
+            }
+        }
+        Model::ThreeTerm => {
+            let (pi, th) = three_term_fit(c, first, degree)?;
+            for k in last.saturating_sub(NOISE_ROWS).max(first.max(2))..last {
+                let x = one / T::from_f64(k as f64);
+                let (p, t) = (horner(&pi, x), horner(&th, x));
+                let kt = T::from_f64((k + 1) as f64) / T::from_f64(k as f64);
+                let (a, b, d) = (kt.to_f64(), p.to_f64(), t.to_f64());
+                resid.push(((kt * c[k + 1] - p * c[k] + t * c[k - 1]).to_f64() / (a * a + b * b + d * d).sqrt()).abs());
+            }
+        }
+    }
+    if resid.is_empty() || resid.iter().any(|r| !r.is_finite()) {
+        return None;
+    }
+    let top = resid.iter().fold(0.0f64, |m, &r| m.max(r));
+    if top == 0.0 {
+        return Some(0.0);
+    }
+    let sum: f64 = resid.iter().map(|&r| (r / top) * (r / top)).sum();
+    Some(top * (sum / resid.len() as f64).sqrt())
+}
+
+/// xorshift64 of unit variance (uniform on +- sqrt 3), by IEEE operations only
+fn xorshift(state: &mut u64) -> f64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    ((*state >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0) * 3f64.sqrt()
+}
+
+/// The 90 % quantiles of the responses of the cell `me` at (first, degree) to noise of size `delta` on every
+/// coefficient: of s and of alpha of the nearest singularity, and of the farther one when the cell has one. Each
+/// response is the distance between the estimate on c + delta xi and on c, for `NOISE_COPIES` fixed draws xi; a copy
+/// that fails to fit has an infinite response.
+fn noise_response<T: Real>(
+    c: &[T],
+    me: &CellEst<T>,
+    model: Model,
+    first: usize,
+    degree: usize,
+    delta: f64,
+) -> ((f64, f64), Option<(f64, f64)>) {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    for _ in 0..16 {
+        xorshift(&mut state);
+    }
+    let d = T::from_f64(delta);
+    let finite = |x: f64| if x.is_nan() { f64::INFINITY } else { x };
+    let (mut near, mut far) = (Vec::new(), Vec::new());
+    for _ in 0..NOISE_COPIES {
+        let noisy: Vec<T> = c.iter().map(|&x| x + d * T::from_f64(xorshift(&mut state))).collect();
+        let est = cell(&noisy, model, first, degree);
+        let dd = |a: &Root<T>, b: &Root<T>| (finite(dist(a, b)), finite((a.alpha - b.alpha).to_f64().abs()));
+        near.push(est.as_ref().map_or((f64::INFINITY, f64::INFINITY), |e| dd(&me.near, &e.near)));
+        if let Some(f) = &me.far {
+            far.push(
+                est.as_ref()
+                    .and_then(|e| e.far.as_ref())
+                    .map_or((f64::INFINITY, f64::INFINITY), |g| dd(f, g)),
+            );
+        }
+    }
+    let quantile = |v: &mut Vec<(f64, f64)>| {
+        let mut s: Vec<f64> = v.iter().map(|x| x.0).collect();
+        let mut a: Vec<f64> = v.iter().map(|x| x.1).collect();
+        s.sort_by(f64::total_cmp);
+        a.sort_by(f64::total_cmp);
+        (s[NOISE_RANK - 1], a[NOISE_RANK - 1])
+    };
+    (quantile(&mut near), (!far.is_empty()).then(|| quantile(&mut far)))
+}
+
 /// the result at cell (i, j) of a grid, with bars from its neighbors
-fn assemble<T: Real>(g: &Grid<T>, model: Model, i: usize, j: usize, opts: &Opts) -> Option<Location<T>> {
+fn assemble<T: Real>(c: &[T], g: &Grid<T>, model: Model, i: usize, j: usize, opts: &Opts) -> Option<Location<T>> {
     let me = g.cells[i][j].as_ref()?;
     let (ds, da, far) = spread(g, i, j)?;
+    let (first, degree) = (g.firsts[i], g.degrees[j]);
     let radius = hyp(me.near.re.to_f64(), me.near.im.to_f64());
     let floor_s = 8.0 * T::UNIT * radius;
     let floor_a = 64.0 * T::UNIT * me.near.alpha.to_f64().abs().max(1.0);
-    let bar = (opts.bar_factor * ds).max(floor_s);
+    let mut noise = 0.0;
+    let mut added = ((0.0, 0.0), me.far.map(|_| (0.0, 0.0)));
+    if opts.noise_factor > 0.0 {
+        let estimate = noise_estimate(c, model, first, degree);
+        noise = estimate.unwrap_or(f64::INFINITY);
+        added = match estimate {
+            Some(delta) => noise_response(c, me, model, first, degree, delta),
+            None => ((f64::INFINITY, f64::INFINITY), me.far.map(|_| (f64::INFINITY, f64::INFINITY))),
+        };
+    }
+    let ((add_s, add_a), add_far) = added;
+    let nf = opts.noise_factor;
+    let bar = hyp((opts.bar_factor * ds).max(floor_s), nf * add_s);
     let nearest = Singularity {
         re: me.near.re,
         im: me.near.im,
         alpha: me.near.alpha,
         bar,
-        alpha_bar: (opts.bar_factor * da).max(floor_a),
+        alpha_bar: hyp((opts.bar_factor * da).max(floor_a), nf * add_a),
     };
     let farther = me.far.map(|f| {
         let r = hyp(f.re.to_f64(), f.im.to_f64());
@@ -517,12 +655,13 @@ fn assemble<T: Real>(g: &Grid<T>, model: Model, i: usize, j: usize, opts: &Opts)
                 (opts.bar_factor * a).max(floor_a),
             )
         });
+        let (fs, fa) = add_far.unwrap_or((0.0, 0.0));
         Singularity {
             re: f.re,
             im: f.im,
             alpha: f.alpha,
-            bar: bs,
-            alpha_bar: ba,
+            bar: hyp(bs, nf * fs),
+            alpha_bar: hyp(ba, nf * fa),
         }
     });
     let rel_bar = bar / radius;
@@ -538,10 +677,11 @@ fn assemble<T: Real>(g: &Grid<T>, model: Model, i: usize, j: usize, opts: &Opts)
         model,
         nearest,
         farther,
-        first: g.firsts[i],
-        degree: g.degrees[j],
+        first,
+        degree,
         rel_bar,
         skew: me.skew,
+        noise,
     })
 }
 
@@ -563,7 +703,7 @@ pub fn locate<T: Real>(c: &[T], opts: &Opts) -> Option<Location<T>> {
             continue;
         };
         if best.as_ref().is_none_or(|b| rel < b.0) {
-            if let Some(loc) = assemble(&g, model, i, j, opts) {
+            if let Some(loc) = assemble(c, &g, model, i, j, opts) {
                 best = Some((rel, loc));
             }
         }
@@ -594,7 +734,7 @@ pub fn locate_at<T: Real>(c: &[T], model: Model, first: usize, degree: usize, op
     let g = grid(c, model, &firsts, &degrees);
     let i = firsts.iter().position(|&f| f == first)?;
     let j = degrees.iter().position(|&d| d == degree)?;
-    assemble(&g, model, i, j, opts)
+    assemble(c, &g, model, i, j, opts)
 }
 
 #[cfg(test)]
