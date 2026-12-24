@@ -28,6 +28,7 @@
 //! `order` points and that step takes the points an unbroken one takes, bit for bit.
 use crate::prec::{nan_max, parts};
 use crate::predict::lagrange_dd;
+use crate::real::pow2;
 use multidouble::dd::DD;
 use multidouble::precision::Precision;
 use multidouble::simd::Native;
@@ -238,10 +239,12 @@ pub fn walk<P: Precision<Native>, W: Walk<P> + ?Sized>(
     } = *opts;
     // NaN fails each comparison
     let lengths = unit > 0.0 && unit <= step_max && step > 0.0 && step_max.is_finite() && step.is_finite();
+    // the steps' counts, their doubles and their products with step_min stay exact
+    let counts = step_max / unit <= pow2(52);
     let targets = opts.err_target > 0.0 && opts.theta_target > 0.0;
-    if !(lengths && targets && order >= 1) {
+    if !(lengths && counts && targets && order >= 1) {
         return Err(format!(
-            "walk: order >= 1, 0 < step_min <= step_max, 0 < step and targets above 0, not {opts:?}"
+            "walk: order >= 1, 0 < step_min <= step_max <= 2^52 step_min, 0 < step and targets above 0, not {opts:?}"
         ));
     }
     let Some(last) = hist.last() else {
@@ -301,7 +304,7 @@ pub fn walk<P: Precision<Native>, W: Walk<P> + ?Sized>(
                 Err(why) => break Some(why),
             };
             let (err, _) = *first.get_or_insert_with(|| (w.distance(&pred, &new.z), theta));
-            if !err.is_finite() || new.z[0].iter().any(|x| !x.is_finite()) {
+            if !err.is_finite() || new.z.iter().flatten().any(|x| !x.is_finite()) {
                 break Some("the solution is not finite".into());
             }
             if !theta.is_finite() {
@@ -348,7 +351,7 @@ pub fn walk<P: Precision<Native>, W: Walk<P> + ?Sized>(
         let r = (err / opts.err_target).max(theta / opts.theta_target);
         let now: f64 = hist.iter().map(|pt| ahead(pt.p, p)).product();
         let d: Vec<f64> = hist[1..].iter().map(|pt| ahead(pt.p, p)).chain([0.0]).collect();
-        let least = if points < order { k } else { (k / 2).max(1) };
+        let least = if points < order { k } else { k.div_ceil(2) };
         let most = if refused > 0 || last { k } else { (2 * k).min(k_max) };
         // r = 0 gives an infinite bound; the product is not 0, since the parameters differ
         k = longest(&d, unit, now / r, least, most);
