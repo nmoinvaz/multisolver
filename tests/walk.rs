@@ -5,7 +5,7 @@
 use multisolver::arclength::{self, ArcOpts, AtParam};
 use multisolver::multidouble::linalg::ld_for;
 use multisolver::newton::{exact, newton, NewtonOpts};
-use multisolver::prec::{nan_max, parts};
+use multisolver::prec::{max_abs, nan_max, parts};
 use multisolver::walk::{walk, End, Point, Report, Taken, Verdict, Walk, WalkOpts};
 use multisolver::{Double, Family, Native, Precision, Problem, Quad, DD};
 
@@ -44,14 +44,15 @@ fn matrix(n: usize, a: impl Fn(usize, usize) -> DD) -> (Vec<Vec<f64>>, usize) {
     (c, ld)
 }
 
-/// Newton's method to max |F| <= tol from z: theta_0, or why it did not converge
-fn solved(pr: &impl Problem<Double>, z: &mut Vec<Vec<f64>>, tol: f64) -> Result<f64, String> {
+/// Newton's method to max |F| <= tol from z: theta_0, or why it did not converge. Its steps are added to `steps`.
+fn solved(pr: &impl Problem<Double>, z: &mut Vec<Vec<f64>>, tol: f64, steps: &mut usize) -> Result<f64, String> {
     let opts = NewtonOpts {
         tol,
         par: false,
         ..Default::default()
     };
     let rep = newton::<Double, _>(pr, z, &opts)?;
+    *steps += rep.scale.len();
     if !rep.converged {
         return Err(format!("Newton: {:?}", rep.stop));
     }
@@ -192,7 +193,7 @@ fn step_law_meets_the_target_on_a_quartic_branch() {
 
 /// A check that refuses every point past p = 1.3. Pass, written before the first run: the walk to 2 does not reach
 /// it, ends within one smallest step (1/4096) below 1.3, and says there and why; the steps it took and refused are
-/// whole multiples of the smallest, each refusal's half the one before from the same point. The control: with the
+/// whole multiples of the smallest, and the step after a point that took a refusal is not longer. The control: with the
 /// wall at 3 the walk reaches 2, and the same check of its end fails.
 #[test]
 fn a_refusal_ends_the_walk_with_its_place_and_reason() {
@@ -220,8 +221,9 @@ fn a_refusal_ends_the_walk_with_its_place_and_reason() {
         .map(|t| t.step)
         .chain(rep.refused.iter().map(|r| r.step));
     assert!(steps.into_iter().all(|h| (h / unit).fract() == 0.0));
-    let last: Vec<f64> = rep.refused.iter().rev().map(|r| r.step / unit).collect();
-    assert_eq!(last[0], 1.0);
+    let after: Vec<&Taken> = rep.taken.iter().filter(|t| t.refused > 0).collect();
+    assert!(!after.is_empty() && after.iter().all(|t| t.next <= t.step));
+    assert_eq!(rep.refused.last().unwrap().step, unit);
     let (far, _) = go(3.0);
     assert!(far.reached() && !says(&far), "control did not fire");
 }
@@ -279,6 +281,8 @@ struct Bratu {
     x: Vec<DD>,
     d2: Vec<Vec<DD>>,
     gain: DD,
+    /// the Newton steps of every solve
+    steps: usize,
 }
 
 const FOLD: f64 = 3.513830719125;
@@ -313,6 +317,7 @@ impl Bratu {
             x: x[1..n].to_vec(),
             d2,
             gain: DD::ONE,
+            steps: 0,
         }
     }
 
@@ -363,20 +368,27 @@ impl Family<Double> for Bratu {
 
 impl Walk<Double> for Bratu {
     fn solve(&mut self, p: DD, z: &mut Vec<Vec<f64>>) -> Result<f64, String> {
-        solved(&AtParam { fam: self, p }, z, 1e-22)
+        let mut steps = 0;
+        let r = solved(&AtParam { fam: &*self, p }, z, 1e-22, &mut steps);
+        self.steps += steps;
+        r
     }
     fn check(&mut self, _hist: &mut [Point], _new: &mut Point, _err: f64) -> Result<Verdict, String> {
         Ok(Verdict::Take)
     }
 }
 
-/// a walk of Bratu's problem from u = 0 at p = 0
+/// a walk of Bratu's problem from u = 0 at p = 0, steered by Newton's contraction
 fn bratu(b: &mut Bratu, to: f64) -> (Report, Vec<Point>) {
+    bratu_with(b, to, &WalkOpts::default())
+}
+
+fn bratu_with(b: &mut Bratu, to: f64, opts: &WalkOpts) -> (Report, Vec<Point>) {
     let mut hist = vec![Point {
         p: DD::ZERO,
         z: vec![vec![0.0; b.x.len()]; 2],
     }];
-    let rep = walk::<Double, _>(b, &mut hist, dd(to), &WalkOpts::default()).unwrap();
+    let rep = walk::<Double, _>(b, &mut hist, dd(to), opts).unwrap();
     (rep, hist)
 }
 
@@ -403,6 +415,66 @@ fn walk_follows_bratus_branch() {
     let c = off(&wrong[3].z, &b.exact(dd(3.4), false));
     println!("controls: the larger solution off by {other:.2e}, equations off by 1e-15 give {c:.2e}");
     assert!(other > 0.1 && c > 1e-20, "control did not fire");
+}
+
+/// The cost of the walk of Bratu's problem to p = 3.4 in Newton steps, refused solves among them. Pass, written before the
+/// first run: steered by Newton's contraction (0.125) it costs less than steered by a prediction's error of 1e-5,
+/// and its predictions are the worse ones: the largest is off by more than 1e-5.
+#[test]
+fn contraction_steers_to_fewer_newton_steps() {
+    let cost = |opts: &WalkOpts| {
+        let mut b = Bratu::new(48);
+        let (rep, _) = bratu_with(&mut b, 3.4, opts);
+        assert!(rep.reached());
+        let worst = rep.taken.iter().map(|t| t.err).fold(0.0, nan_max);
+        println!(
+            "{} points, {} refused, {} Newton steps, largest error {worst:.1e}",
+            rep.taken.len(),
+            rep.refused.len(),
+            b.steps
+        );
+        (b.steps, worst)
+    };
+    let by_theta = cost(&WalkOpts::default());
+    let by_err = cost(&WalkOpts {
+        err_target: 1e-5,
+        ..Default::default()
+    });
+    assert!(by_theta.0 < by_err.0 && by_theta.1 > 1e-5);
+}
+
+/// Three states of a quartic branch, 4 and 2 apart, as the start of a walk with steps of 1/32 and the contraction 100
+/// times the prediction's error. The first prediction, through the three alone, has a contraction so far above the target
+/// that the law would shorten the step, which one more point makes needless. Pass, written before the first run: the
+/// steps never shrink, and they reach the longest, 1/16, by the fifth point. The control: with the contraction 1e5
+/// times the error they shrink.
+#[test]
+fn widely_spaced_first_states_do_not_shorten_the_steps() {
+    let step = 0.03125;
+    let steps = |theta: f64| {
+        let mut b = Poly { theta, ..poly(4) };
+        let mut hist = b.hist::<Double>(&[-6.0, -2.0, 0.0]);
+        let opts = WalkOpts {
+            step,
+            step_max: 0.0625,
+            ..Default::default()
+        };
+        let rep = walk::<Double, _>(&mut b, &mut hist, dd(4.0), &opts).unwrap();
+        assert!(rep.reached());
+        let h: Vec<f64> = rep.taken.iter().map(|t| t.next).collect();
+        println!(
+            "theta_0 {:.2} first, next steps {:?}",
+            rep.taken[0].theta,
+            &h[..h.len().min(8)]
+        );
+        assert!(rep.taken[0].theta > opts.theta_target);
+        (
+            h.iter().fold((true, step), |a, &x| (a.0 && x >= a.1, x)).0,
+            h[4] == 0.0625,
+        )
+    };
+    assert_eq!(steps(100.0), (true, true));
+    assert_ne!(steps(1e5), (true, true), "control did not fire");
 }
 
 /// Pass, written before the first run: asked for p = 4, past the fold at 3.51383, the walk does not reach it and says
@@ -467,7 +539,12 @@ struct Kernel {
     d: Vec<Vec<DD>>,
     /// the point's history and next step at every point taken, as a caller saves them
     saved: Vec<(Vec<Point>, f64)>,
+    /// the largest max |F| of a point taken, on the grid it was taken on
+    residual: f64,
 }
+
+/// the solve's tolerance on max |F|
+const TOL: f64 = 1e-24;
 
 /// sin and cos of 2 pi j / n
 fn turn(j: usize, n: usize) -> (DD, DD) {
@@ -520,6 +597,7 @@ impl Kernel {
             sin: vec![],
             d: vec![],
             saved: vec![],
+            residual: 0.0,
         };
         k.set(sizes[0]);
         k
@@ -588,7 +666,8 @@ impl Walk<Double> for Kernel {
                 q: DD::ONE - p,
             },
             z,
-            1e-24,
+            TOL,
+            &mut 0,
         )
     }
     fn check(&mut self, hist: &mut [Point], new: &mut Point, err: f64) -> Result<Verdict, String> {
@@ -615,6 +694,12 @@ impl Walk<Double> for Kernel {
     }
     fn taken(&mut self, hist: &mut [Point], at: &Taken) -> Result<bool, String> {
         self.saved.push((hist.to_vec(), at.next));
+        let pr = At {
+            k: self,
+            q: DD::ONE - at.p,
+        };
+        let f = pr.residual(&parts(&hist[hist.len() - 1].z), false)?;
+        self.residual = nan_max(self.residual, max_abs::<Double>(&f));
         Ok(true)
     }
 }
@@ -643,17 +728,49 @@ fn descend(sizes: &[usize], bar: f64, jump: f64, to: f64, opts: &WalkOpts) -> (K
 }
 
 /// Pass, written before the first run: with the check, a bar of 1e-9 on the top quarter of the harmonics, the walk from
-/// p = 1 reaches p = 0.3, passes through every size from 33 to 193 points, and every point it takes is the kernel to 1e-9.
+/// p = 1 reaches p = 0.3, passes through every size from 33 to 193 points, and every point it takes is the kernel to 1e-9
+/// and solves the equations of its own grid to the solve's tolerance, 1e-24. Interpolated from 49 points to 65 and not
+/// solved again, a point fails that.
 /// The controls: a check that always passes (an infinite bar) stays at 33 points and misses the kernel by more than
 /// 1e-4; without the sizes above 65 the walk does not reach 0.3, and says that the harmonics on 65 points stopped it.
 #[test]
 fn grid_grows_with_the_branch() {
-    let opts = WalkOpts::default();
+    let opts = WalkOpts {
+        err_target: 1e-5,
+        ..Default::default()
+    };
     let (k, rep, _, e) = descend(&SIZES, 1e-9, f64::INFINITY, 0.3, &opts);
     let mut seen: Vec<usize> = k.saved.iter().map(|(h, _)| h[h.len() - 1].z[0].len()).collect();
     seen.dedup();
-    println!("{} points on {seen:?}, error {e:.2e}", rep.taken.len());
-    assert!(rep.reached() && seen == SIZES && e <= 1e-9);
+    let coarse = k
+        .saved
+        .iter()
+        .map(|(h, _)| &h[h.len() - 1])
+        .find(|pt| pt.z[0].len() == 49)
+        .unwrap();
+    let mut finer = Kernel::new(&[65], 1e-9);
+    let moved = Point {
+        p: coarse.p,
+        z: regrid(&coarse.z, 65),
+    };
+    let at = Taken {
+        p: moved.p,
+        step: 0.0,
+        points: 0,
+        err: 0.0,
+        theta: 0.0,
+        refused: 0,
+        next: 0.0,
+    };
+    finer.taken(&mut [moved], &at).unwrap();
+    println!(
+        "{} points on {seen:?}, error {e:.2e}, max |F| {:.2e}; control, a point only moved to 65 points {:.2e}",
+        rep.taken.len(),
+        k.residual,
+        finer.residual
+    );
+    assert!(rep.reached() && seen == SIZES && e <= 1e-9 && k.residual <= TOL);
+    assert!(finer.residual > TOL, "control did not fire");
     let (c, crep, _, ce) = descend(&SIZES, f64::INFINITY, f64::INFINITY, 0.3, &opts);
     println!("control, a check that always passes: {} points, error {ce:.2e}", c.size);
     assert!(crep.reached() && c.size == 33 && ce > 1e-4, "control did not fire");

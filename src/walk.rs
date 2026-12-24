@@ -7,13 +7,17 @@
 //! history's states all lie on one grid, so a change of grid moves every one of them.
 //!
 //! Every step is a whole multiple of `step_min`, so that with a power of two the parameters stay short numbers.
+//!
 //! The error of the polynomial through p_1, ..., p_n at p is C prod_i (p - p_i), with C the branch's n-th divided
-//! difference, about its n-th derivative over n!. The distance of the last solution from its prediction gives C, and
-//! the next step h is the longest whose error C prod_i (h + d_i), d_i the distances to the last n points, is at most
-//! `err_target`, so that unequal steps count as they are. Newton's first contraction theta_0, which grows as the
-//! prediction's error, enters by the same product: r = max(err / `err_target`, theta_0 / `theta_target`) and
-//! prod_i (h + d_i) at most the last step's product over r. A step is within a factor two of the last, is not longer
-//! after a refusal, and does not change while the history is still shorter than `order`.
+//! difference, about its n-th derivative over n!. Newton's first contraction theta_0 grows as that error, so it is a
+//! constant times the same product, and one solve gives the constant at the order and the spacings its prediction was
+//! made with. The next step h is the longest with prod_i (h + d_i) at most the last product over r = theta_0 /
+//! `theta_target`, d_i the distances to the last n points, so that unequal steps and widely spaced first states count as
+//! they are. The number of Newton steps to a tolerance grows only as log log(1 / theta_0), so the longest step whose
+//! contraction is safe costs the least per unit of p, however large its prediction's error. For a solve that tells no
+//! contraction, `err_target` bounds the error itself: r is then the larger of the two ratios. A step is within a factor
+//! two of the last and is not longer after a refusal. While the history is still shorter than `order` it is not
+//! shorter either, since the next prediction goes through one more point.
 //!
 //! A step is refused when the solve fails, when its solution is not finite, or when the check refuses it. The step is
 //! then halved from the same history. A refused step of one `step_min` ends the walk ([`End::StepTooSmall`]), with the
@@ -161,10 +165,11 @@ pub struct WalkOpts {
     /// the smallest step, of which every step is a whole multiple (the last one, to `to`, need not be)
     pub step_min: f64,
     pub step_max: f64,
-    /// the distance of a solution from its prediction the step aims at
-    pub err_target: f64,
-    /// Newton's first contraction the step aims at
+    /// Newton's first contraction theta_0 the step aims at
     pub theta_target: f64,
+    /// a distance of the solution from its prediction the step stays below, for a solve that tells no contraction or
+    /// where a far prediction could reach another branch (infinite, the default: no bound)
+    pub err_target: f64,
 }
 
 impl Default for WalkOpts {
@@ -174,8 +179,8 @@ impl Default for WalkOpts {
             step: 0.0625,
             step_min: 1.0 / 4096.0,
             step_max: 1.0,
-            err_target: 1e-5,
             theta_target: 0.125,
+            err_target: f64::INFINITY,
         }
     }
 }
@@ -336,15 +341,13 @@ pub fn walk<P: Precision<Native>, W: Walk<P> + ?Sized>(
         }
         let (err, theta) = first.unwrap_or((0.0, 0.0));
         let points = hist.len();
-        // while the order rises, the last error says nothing of the next one
-        if points == order {
-            let r = (err / opts.err_target).max(theta / opts.theta_target);
-            let now: f64 = hist.iter().map(|pt| ahead(pt.p, p)).product();
-            let d: Vec<f64> = hist[1..].iter().map(|pt| ahead(pt.p, p)).chain([0.0]).collect();
-            let grown = if refused > 0 || last { k } else { (2 * k).min(k_max) };
-            // r = 0 gives an infinite bound, and NaN / 0 cannot occur: the parameters differ
-            k = longest(&d, unit, now / r, (k / 2).max(1), grown);
-        }
+        let r = (err / opts.err_target).max(theta / opts.theta_target);
+        let now: f64 = hist.iter().map(|pt| ahead(pt.p, p)).product();
+        let d: Vec<f64> = hist[1..].iter().map(|pt| ahead(pt.p, p)).chain([0.0]).collect();
+        let least = if points < order { k } else { (k / 2).max(1) };
+        let most = if refused > 0 || last { k } else { (2 * k).min(k_max) };
+        // r = 0 gives an infinite bound; the product is not 0, since the parameters differ
+        k = longest(&d, unit, now / r, least, most);
         hist.push(new);
         let at = Taken {
             p,
