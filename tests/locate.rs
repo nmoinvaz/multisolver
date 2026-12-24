@@ -513,7 +513,10 @@ fn d6_f64_is_met() {
     print_row(&r);
     assert!(failed(&r).is_empty(), "D6 f64 fails {:?}", failed(&r));
     assert_eq!(r.kind, Kind::Real);
-    assert!(r.bar_s_rel > 0.05, "the bar is above the resolution limit of the legacy options");
+    assert!(
+        r.bar_s_rel > 0.05,
+        "the bar is above the resolution limit of the legacy options"
+    );
     let off = run_with(&case, Lane::F64, &Opts::legacy());
     print_row(&off);
     assert_eq!(failed(&off), vec!["1 kind"], "control did not fire: legacy-off");
@@ -823,7 +826,11 @@ fn legacy_is_the_locator_of_206() {
     println!("fingerprint {h:#018x}");
     assert_eq!(h, LEGACY, "the legacy locator changed");
     assert_ne!(fingerprint(&legacy, true, false), LEGACY, "control did not fire: D3");
-    assert_ne!(fingerprint(&Opts::default(), false, false), LEGACY, "control did not fire: the noise term");
+    assert_ne!(
+        fingerprint(&Opts::default(), false, false),
+        LEGACY,
+        "control did not fire: the noise term"
+    );
 }
 
 /// Windows no fit can take give None, without overflow or a panic: a first order past K, degrees of usize::MAX and
@@ -1225,14 +1232,22 @@ fn weak_singularities_are_never_confidently_wrong() {
             ..Opts::default()
         });
         println!("W3 m 100 f64 seed 14, cap {cap}, no noise term: {o:?}");
-        assert_eq!(verdict(o, 1.0), Verdict::ConfidentlyWrong, "control did not fire: cap {cap}");
+        assert_eq!(
+            verdict(o, 1.0),
+            Verdict::ConfidentlyWrong,
+            "control did not fire: cap {cap}"
+        );
     }
     let faint = at(&Opts {
         noise_factor: 2e-3,
         ..Opts::default()
     });
     println!("W3 m 100 f64 seed 14, noise factor 2e-3: {faint:?}");
-    assert_eq!(verdict(faint, 1.0), Verdict::ConfidentlyWrong, "control did not fire: noise-faint");
+    assert_eq!(
+        verdict(faint, 1.0),
+        Verdict::ConfidentlyWrong,
+        "control did not fire: noise-faint"
+    );
 }
 
 /// The controls of the late windows, each on the cells its development run (`late_windows_report`, I206-mac dev_03; README
@@ -1500,7 +1515,10 @@ fn locate_cost_report() {
     }
     for lane in LANES {
         let (off, on) = in_lane!(lane, times(lane));
-        println!("{lane:?}: off {off:.4} s, on {on:.4} s, {:+.1} %", 100.0 * (on / off - 1.0));
+        println!(
+            "{lane:?}: off {off:.4} s, on {on:.4} s, {:+.1} %",
+            100.0 * (on / off - 1.0)
+        );
     }
 }
 
@@ -1608,7 +1626,9 @@ fn weak_known_cells_keep_the_sweep_rule() {
 fn quantile(v: &[f64], q: f64) -> f64 {
     let mut v = v.to_vec();
     v.sort_by(f64::total_cmp);
-    v.get(((v.len().max(1) - 1) as f64 * q).round() as usize).copied().unwrap_or(f64::NAN)
+    v.get(((v.len().max(1) - 1) as f64 * q).round() as usize)
+        .copied()
+        .unwrap_or(f64::NAN)
 }
 
 /// the lanes in which the estimates of the noise over the planted noise are off: the median outside 0.7 ... 1.4, the 5%
@@ -1617,7 +1637,10 @@ fn noise_check(ratios: &[Vec<f64>; 3]) -> Vec<String> {
     let mut bad = Vec::new();
     for (lane, v) in LANES.iter().zip(ratios) {
         let (lo, med, hi) = (quantile(v, 0.05), quantile(v, 0.5), quantile(v, 0.95));
-        println!("noise estimate over planted, {lane:?}: {} resolved, 5% {lo:.3} median {med:.3} 95% {hi:.3}", v.len());
+        println!(
+            "noise estimate over planted, {lane:?}: {} resolved, 5% {lo:.3} median {med:.3} 95% {hi:.3}",
+            v.len()
+        );
         let good = (0.7..=1.4).contains(&med) && lo >= 0.3 && hi <= 12.0;
         if !good {
             bad.push(format!("{lane:?}: 5% {lo:.3} median {med:.3} 95% {hi:.3}"));
@@ -1646,10 +1669,22 @@ fn noise_estimate_is_the_planted_noise() {
     for lane in LANES {
         let m = median(&Opts::default(), 1.0, lane);
         println!("noise estimate over planted, {lane:?}, m = 1000: median {m:.3}");
-        assert!(ok(m), "the median of the noise estimate over the planted noise in {lane:?} is {m}");
-        assert!(!ok(median(&Opts::default(), 1e-3, lane)), "control did not fire: estimate-low {lane:?}");
-        assert!(!ok(median(&Opts::default(), 1e3, lane)), "control did not fire: estimate-high {lane:?}");
-        assert!(!ok(median(&Opts::legacy(), 1.0, lane)), "control did not fire: legacy {lane:?}");
+        assert!(
+            ok(m),
+            "the median of the noise estimate over the planted noise in {lane:?} is {m}"
+        );
+        assert!(
+            !ok(median(&Opts::default(), 1e-3, lane)),
+            "control did not fire: estimate-low {lane:?}"
+        );
+        assert!(
+            !ok(median(&Opts::default(), 1e3, lane)),
+            "control did not fire: estimate-high {lane:?}"
+        );
+        assert!(
+            !ok(median(&Opts::legacy(), 1.0, lane)),
+            "control did not fire: legacy {lane:?}"
+        );
     }
 }
 
@@ -1718,12 +1753,18 @@ fn weak_sweep() {
             off_rows.push((cell, off));
         }
         println!("moves of the verdict, old (rows) to new (columns), {name}:");
-        println!("{:>20} {:>6} {:>6} {:>10} {:>5}", "", "right", "wrong", "unresolved", "none");
+        println!(
+            "{:>20} {:>6} {:>6} {:>10} {:>5}",
+            "", "right", "wrong", "unresolved", "none"
+        );
         for (row, label) in ["right", "confidently wrong", "unresolved", "none"].iter().enumerate() {
             let r = moves[row];
             println!("{label:>20} {:>6} {:>6} {:>10} {:>5}", r[0], r[1], r[2], r[3]);
         }
-        println!("cells that break the sweep rule, signal off: {:?}", sweep_breaks(&off_rows));
+        println!(
+            "cells that break the sweep rule, signal off: {:?}",
+            sweep_breaks(&off_rows)
+        );
         let on_breaks = sweep_breaks(&on_rows);
         println!("cells that break the sweep rule, signal on: {on_breaks:?}");
         breaks.extend(on_breaks.into_iter().map(|b| format!("{name}: {b}")));
@@ -1733,6 +1774,10 @@ fn weak_sweep() {
     let (low, high) = (noise_check(&scaled(1e-3)), noise_check(&scaled(1e3)));
     assert!(!low.is_empty(), "control did not fire: estimate-low");
     assert!(!high.is_empty(), "control did not fire: estimate-high");
-    assert!(breaks.is_empty(), "cells that break the sweep rule:\n{}", breaks.join("\n"));
+    assert!(
+        breaks.is_empty(),
+        "cells that break the sweep rule:\n{}",
+        breaks.join("\n")
+    );
     assert!(bad.is_empty(), "the noise estimate is off in {bad:?}");
 }

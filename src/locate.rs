@@ -600,7 +600,10 @@ fn noise_response<T: Real>(
         let noisy: Vec<T> = c.iter().map(|&x| x + d * T::from_f64(xorshift(&mut state))).collect();
         let est = cell(&noisy, model, first, degree);
         let dd = |a: &Root<T>, b: &Root<T>| (finite(dist(a, b)), finite((a.alpha - b.alpha).to_f64().abs()));
-        near.push(est.as_ref().map_or((f64::INFINITY, f64::INFINITY), |e| dd(&me.near, &e.near)));
+        near.push(
+            est.as_ref()
+                .map_or((f64::INFINITY, f64::INFINITY), |e| dd(&me.near, &e.near)),
+        );
         if let Some(f) = &me.far {
             far.push(
                 est.as_ref()
@@ -634,7 +637,10 @@ fn assemble<T: Real>(c: &[T], g: &Grid<T>, model: Model, i: usize, j: usize, opt
         noise = estimate.unwrap_or(f64::INFINITY);
         added = match estimate {
             Some(delta) => noise_response(c, me, model, first, degree, delta),
-            None => ((f64::INFINITY, f64::INFINITY), me.far.map(|_| (f64::INFINITY, f64::INFINITY))),
+            None => (
+                (f64::INFINITY, f64::INFINITY),
+                me.far.map(|_| (f64::INFINITY, f64::INFINITY)),
+            ),
         };
     }
     let ((add_s, add_a), add_far) = added;
