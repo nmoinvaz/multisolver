@@ -18,6 +18,8 @@
 //! * [`lm`]: the Levenberg-Marquardt method, for starts where Newton's method stalls or its Jacobian is singular;
 //! * [`anm`]: the asymptotic numerical method, the Taylor series of a solution branch in the problem's parameter;
 //! * [`predict`]: predictors for continuation: Lagrange extrapolation, the cubic Hermite, and the exact tangent;
+//! * [`walk`]: natural continuation in the parameter with the caller's solve: the predictor through the last points,
+//!   the step control, refusals with their reasons, and changes of grid under way;
 //! * [`arclength`]: pseudo-arclength continuation of a branch of a [`Family`] F(z, p) through its folds, and the
 //!   folds' location;
 //! * [`deflation`]: further roots from the same start, with the known ones deflated (Farrell, Birkisson and Funke);
@@ -92,6 +94,7 @@ pub mod quasi;
 mod real;
 pub mod singularity;
 pub mod subspace;
+pub mod walk;
 pub mod winding;
 
 pub use multidouble;
