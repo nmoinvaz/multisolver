@@ -328,7 +328,7 @@ pub fn walk<P: Precision<Native>, W: Walk<P> + ?Sized>(
             }
         };
         if let Some(why) = why {
-            let half = (0.5 * step / unit) as u64;
+            let half = if last { (0.5 * step / unit) as u64 } else { k / 2 };
             rep.refused.push(Refusal {
                 p,
                 step,
