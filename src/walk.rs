@@ -7,6 +7,7 @@
 //! history's states all lie on one grid, so a change of grid moves every one of them.
 //!
 //! Every step is a whole multiple of `step_min`, so that with a power of two the parameters stay short numbers.
+//! [`Walk::land`] may move a step's end a little, to a double or a short decimal.
 //!
 //! The error of the polynomial through p_1, ..., p_n at p is C prod_i (p - p_i), with C the branch's n-th divided
 //! difference, about its n-th derivative over n!. Newton's first contraction theta_0 grows as that error, so it is a
@@ -131,6 +132,13 @@ pub trait Walk<P: Precision<Native>> {
     /// formed at the prediction, refuses the step with that reason.
     fn solve(&mut self, p: DD, z: &mut Vec<Vec<f64>>) -> Result<f64, String>;
 
+    /// Where a step that would end at p ends instead: a parameter near p that is a short number, such as the double of a
+    /// decimal. p itself by default. The step to the walk's end is not asked. One that does not lie between the last
+    /// point and the end of the walk is an error.
+    fn land(&self, p: DD) -> DD {
+        p
+    }
+
     /// Whether to take the solved point `new`, at the distance `err` from its prediction. With [`Verdict::Again`] this
     /// call has moved `new` and every state of `hist` to another grid. An error ends the walk with that error.
     fn check(&mut self, hist: &mut [Point], new: &mut Point, err: f64) -> Result<Verdict, String>;
@@ -164,7 +172,8 @@ pub struct WalkOpts {
     pub order: usize,
     /// the first step's length; a resumed walk's is the last point's [`Taken::next`]
     pub step: f64,
-    /// the smallest step, of which every step is a whole multiple (the last one, to `to`, need not be)
+    /// the smallest step, of which every step is a whole multiple (the last one, to `to`, need not be), before
+    /// [`Walk::land`]
     pub step_min: f64,
     pub step_max: f64,
     /// Newton's first contraction theta_0 the step aims at
@@ -283,9 +292,19 @@ pub fn walk<P: Precision<Native>, W: Walk<P> + ?Sized>(
         let p = if last {
             to
         } else {
-            p0 + DD::from_f64(unit).mul_f(k as f64 * sign)
+            w.land(p0 + DD::from_f64(unit).mul_f(k as f64 * sign))
         };
         let step = ahead(p0, p);
+        // NaN fails the comparisons
+        if !(step > 0.0 && ahead(p, to) >= 0.0) {
+            return Err(format!(
+                "walk: a step of {} from p = {} landed at {}, not between there and {}",
+                k as f64 * unit,
+                p0.hi,
+                p.hi,
+                to.hi
+            ));
+        }
         let mut new = {
             let zs: Vec<Vec<&[f64]>> = hist.iter().map(|pt| parts(&pt.z)).collect();
             let pts: Vec<(DD, &[&[f64]])> = hist.iter().zip(&zs).map(|(pt, z)| (pt.p, &z[..])).collect();
@@ -369,7 +388,8 @@ pub fn walk<P: Precision<Native>, W: Walk<P> + ?Sized>(
         refused = 0;
         hist.drain(..hist.len().saturating_sub(order));
         let on = w.taken(hist, &at)?;
-        if last {
+        // a step can land there too
+        if ahead(p, to) == 0.0 {
             return Ok(rep);
         }
         if !on {

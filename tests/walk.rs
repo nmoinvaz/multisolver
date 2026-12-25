@@ -309,6 +309,113 @@ fn a_step_shrinks_by_half_at_most() {
     assert!(rep.taken.iter().all(|t| t.next >= 0.5 * t.step));
 }
 
+/// A branch whose steps end where the function says
+struct Land(Poly, fn(DD) -> DD);
+
+impl Walk<Double> for Land {
+    fn solve(&mut self, p: DD, z: &mut Vec<Vec<f64>>) -> Result<f64, String> {
+        Walk::<Double>::solve(&mut self.0, p, z)
+    }
+    fn land(&self, p: DD) -> DD {
+        self.1(p)
+    }
+    fn check(&mut self, hist: &mut [Point], new: &mut Point, err: f64) -> Result<Verdict, String> {
+        Walk::<Double>::check(&mut self.0, hist, new, err)
+    }
+}
+
+/// Steps of 0.0025 down from 3.0475, each ending at the double of its decimal. Pass: every point taken, and the
+/// history's, is that double with no lower part, and the walk reaches 3. The control is the same walk without `land`,
+/// whose parameters keep the rounding of 0.0025 and of 3.0475: most are not those doubles.
+#[test]
+fn a_step_lands_on_the_double_of_its_decimal() {
+    let opts = WalkOpts {
+        step: 0.0025,
+        step_min: 0.0025,
+        step_max: 0.0025,
+        ..Default::default()
+    };
+    let go = |land: fn(DD) -> DD| {
+        let mut b = Land(poly(2), land);
+        let mut hist = b.0.hist::<Double>(&[3.0475]);
+        let rep = walk::<Double, _>(&mut b, &mut hist, dd(3.0), &opts).unwrap();
+        assert!(rep.reached() && rep.taken.len() == 19);
+        let decimal = |i: usize| format!("{:.4}", 3.0475 - 0.0025 * (i + 1) as f64).parse().unwrap();
+        let hits = |ps: Vec<DD>, from: usize| {
+            let on = |(i, p): (usize, &DD)| (p.hi, p.lo) == (decimal(from + i), 0.0);
+            ps.iter().enumerate().filter(|&(i, p)| on((i, p))).count()
+        };
+        let n = hist.len();
+        (
+            hits(rep.taken.iter().map(|t| t.p).collect(), 0),
+            hits(hist.iter().map(|pt| pt.p).collect(), 19 - n) == n,
+        )
+    };
+    assert_eq!(go(|p| dd((p.hi * 1e12).round() / 1e12)), (19, true));
+    let (on, all) = go(|p| p);
+    println!("without land {on} of 19 points are the doubles of their decimals");
+    assert!(on < 10 && !all, "control did not fire");
+}
+
+/// A refused step of two units that landed a little short is halved to one unit, not to none: from 0 the walk takes the
+/// point at one unit before the wall at one and a half ends it
+#[test]
+fn a_refused_step_that_landed_short_is_halved() {
+    let wall = 0.375;
+    let mut b = Land(Poly { wall, ..poly(2) }, |p| p - dd(1e-9));
+    let mut hist = b.0.hist::<Double>(&[0.0]);
+    let opts = WalkOpts {
+        step: 0.5,
+        step_min: 0.25,
+        ..Default::default()
+    };
+    let rep = walk::<Double, _>(&mut b, &mut hist, dd(8.0), &opts).unwrap();
+    assert!(!rep.reached());
+    assert_eq!(rep.taken.iter().map(|t| t.p.hi).collect::<Vec<_>>(), [0.25 - 1e-9]);
+}
+
+/// A step that lands on the last point, behind it, past the walk's end or on NaN is an error, which names the place.
+/// The control: the walk that lands a little short of each step's end reaches its own.
+#[test]
+fn a_step_that_lands_outside_the_walk_is_an_error() {
+    let go = |land: fn(DD) -> DD| {
+        let mut b = Land(poly(2), land);
+        let mut hist = b.0.hist::<Double>(&[0.0]);
+        walk::<Double, _>(&mut b, &mut hist, dd(1.0), &WalkOpts::default())
+    };
+    assert!(go(|p| p - dd(1e-9)).unwrap().reached(), "control did not fire");
+    let faults: [fn(DD) -> DD; 4] = [|_| dd(0.0), |_| dd(-1.0), |_| dd(1.5), |_| dd(f64::NAN)];
+    for land in faults {
+        let e = go(land).unwrap_err();
+        // the first step, before a point is taken there
+        assert!(e.contains("from p = 0 landed at"), "{e}");
+    }
+}
+
+/// A step that lands on the walk's end ends it there: from 0 with steps of a quarter, one that lands on 1 is the only one.
+/// Where that point is refused, the halving counts the step's one unit, not the four it landed on, and ends the walk.
+#[test]
+fn a_step_that_lands_on_the_walks_end_ends_it() {
+    let opts = WalkOpts {
+        step: 0.25,
+        step_min: 0.25,
+        ..Default::default()
+    };
+    let go = |wall: f64| {
+        let mut b = Land(Poly { wall, ..poly(2) }, |_| dd(1.0));
+        let mut hist = b.0.hist::<Double>(&[0.0]);
+        walk::<Double, _>(&mut b, &mut hist, dd(1.0), &opts).unwrap()
+    };
+    let rep = go(2.0);
+    assert!(rep.reached());
+    assert_eq!(
+        rep.taken.iter().map(|t| (t.p.hi, t.step)).collect::<Vec<_>>(),
+        [(1.0, 1.0)]
+    );
+    let rep = go(0.5);
+    assert!(matches!(rep.end, End::StepTooSmall { .. }) && rep.taken.is_empty() && rep.refused.len() == 1);
+}
+
 /// The settings and histories the walk rejects: a history that runs against the direction of travel, an empty one,
 /// a smallest step above the longest or below 2^-52 of it, a NaN target, and states of different lengths, as a change of grid that moves
 /// only the last state leaves them. The control: the same walk without the fault runs.
