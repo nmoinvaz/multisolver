@@ -168,13 +168,18 @@ pub enum Stop {
 /// What [`newton`] did: max |F| before each step and at the end, each step's lambda, the correction rule's
 /// contraction theta = |dz_bar| / |dz| and simplified correction |dz_bar| = |J(z_k)^-1 F(z_(k+1))| (in the norm of
 /// [`NewtonOpts::scaling`]) for each step taken (both empty with the residual and Armijo rules; with the trial's own
-/// correction rule, `Damping::Own`, the new iterate's own correction in the max norm), whether it converged, and why
-/// it stopped.
+/// correction rule, `Damping::Own`, the new iterate's own correction in the max norm), the contraction its full step
+/// would have, whether it converged, and why it stopped.
 #[derive(Clone, Debug)]
 pub struct NewtonReport {
     pub fnorm: Vec<f64>,
     pub scale: Vec<f64>,
     pub theta: Vec<f64>,
+    /// theta of each step's full length, to second order in dz: theta itself where lambda = 1, and |dz_bar - (1 -
+    /// lambda) dz| / (lambda^2 |dz|) of a damped step, whose simplified correction is (1 - lambda) dz plus lambda^2
+    /// times the full step's (Deuflhard 2004, section 3.3). Of the new iterate's own correction (`Damping::Own`) the
+    /// factor is lambda (2 - lambda).
+    pub theta_full: Vec<f64>,
     pub dz_bar: Vec<f64>,
     pub converged: bool,
     pub stop: Stop,
@@ -197,15 +202,9 @@ impl NewtonReport {
     }
 
     /// The first step's contraction theta_0, a measure of the start's distance from the solution; 0 without a step or a
-    /// contraction. A first step damped to lambda < 1 gives the contraction its full step would have, (theta_0 - (1 -
-    /// lambda)) / lambda^2 (at least 0): its simplified correction is (1 - lambda) dz plus a term of lambda^2 / 2 omega
-    /// |dz|^2 (Deuflhard 2004, section 3.3).
+    /// contraction. A damped first step gives the one its full step would have ([`NewtonReport::theta_full`]).
     pub fn first_contraction(&self) -> f64 {
-        let theta = self.theta.first().copied().unwrap_or(0.0);
-        match self.scale.first() {
-            Some(&lam) if lam < 1.0 => nan_max((theta - (1.0 - lam)) / (lam * lam), 0.0),
-            _ => theta,
-        }
+        self.theta_full.first().copied().unwrap_or(0.0)
     }
 
     pub(crate) fn new() -> Self {
@@ -213,6 +212,7 @@ impl NewtonReport {
             fnorm: Vec::new(),
             scale: Vec::new(),
             theta: Vec::new(),
+            theta_full: Vec::new(),
             dz_bar: Vec::new(),
             converged: false,
             stop: Stop::MaxIter,
@@ -904,6 +904,7 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
         };
         rep.scale.push(t.lam);
         rep.theta.push(t.theta);
+        rep.theta_full.push(t.full);
         rep.dz_bar.push(t.nbar);
         zp = std::mem::replace(z, t.zt);
         f = t.ft;
@@ -965,7 +966,8 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
 }
 
 /// A step of the correction rule taken from z: its lambda, the Newton correction dz, the trial state z + lambda dz
-/// and its residual, and the trial's simplified correction dz_bar, |dz_bar| and theta = |dz_bar| / |dz|
+/// and its residual, and the trial's simplified correction dz_bar, |dz_bar|, theta = |dz_bar| / |dz| and theta of the
+/// full step ([`NewtonReport::theta_full`])
 pub(crate) struct Taken<P: Precision<Native>> {
     pub lam: f64,
     pub dz: Vec<P::Scalar>,
@@ -974,6 +976,7 @@ pub(crate) struct Taken<P: Precision<Native>> {
     pub bar: Vec<P::Scalar>,
     pub nbar: f64,
     pub theta: f64,
+    pub full: f64,
 }
 
 /// The outcome of one step of the correction rule
@@ -1059,7 +1062,8 @@ pub(crate) fn correction_step<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: 
         let theta = nbar / ndz;
         let rest = P::from_dd(DD::from_f64(1.0 - lam));
         let d = bar.iter().zip(&dz).map(|(&b, &d)| b - d * rest);
-        let mu = 0.5 * ndz * lam * lam / norm_terms::<P>(d, w, &mut work);
+        let nd = norm_terms::<P>(d, w, &mut work);
+        let mu = 0.5 * ndz * lam * lam / nd;
         if theta.is_nan() || theta >= 1.0 - lam / 4.0 {
             if first && lam == 1.0 && opts.floor_cut > 0.0 {
                 let dzmax = max_abs::<P>(&dz);
@@ -1088,6 +1092,7 @@ pub(crate) fn correction_step<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: 
             bar,
             nbar,
             theta,
+            full: if lam == 1.0 { theta } else { nd / ndz / (lam * lam) },
         }));
     }
 }
@@ -1360,6 +1365,13 @@ fn newton_own<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>>(
             rep.stop = Stop::Refused;
             return Ok(rep);
         };
+        rep.theta_full.push(if lam == 1.0 {
+            ndt / ndz
+        } else {
+            let rest = P::from_dd(DD::from_f64(1.0 - lam));
+            let d: Vec<P::Scalar> = dzt.iter().zip(&dz).map(|(&b, &d)| b - d * rest).collect();
+            max_abs::<P>(&d) / ndz / (lam * (2.0 - lam))
+        });
         rep.scale.push(lam);
         rep.theta.push(ndt / ndz);
         rep.dz_bar.push(ndt);

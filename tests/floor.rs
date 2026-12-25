@@ -5,7 +5,7 @@
 use multisolver::ladder::{jacobian_ladder, newton_ladder, residual_ladder, Prec, Solve, Stage};
 use multisolver::multidouble::linalg::ld_for;
 use multisolver::multidouble::od::OD;
-use multisolver::newton::{newton, newton_with_source, Damping, Hooks, NewtonOpts, Source, Stop};
+use multisolver::newton::{newton, newton_with_source, Damping, Hooks, NewtonOpts, Scaling, Source, Stop};
 use multisolver::prec::nan_max;
 use multisolver::{Native, Precision, Problem, DD};
 use std::cell::Cell;
@@ -414,20 +414,87 @@ fn slow_rule_counts_the_cut_of_old_factors() {
     assert!(matches!(control.0.stop, Stop::Slow { .. }), "control did not fire");
 }
 
-/// The first contraction of a damped first step is its full step's, one that is NaN stays NaN (`f64::max` would make it
-/// 0), and a report without a step gives 0
+/// One equation in double-double, given by its value and derivative
+struct One(fn(DD) -> (DD, DD));
+
+impl Problem<multisolver::Double> for One {
+    fn len(&self) -> usize {
+        1
+    }
+    fn residual(&self, z: &[&[f64]], _par: bool) -> Result<Vec<DD>, String> {
+        Ok(vec![self.0(DD::new(z[0][0], z[1][0])).0])
+    }
+    fn jacobian(&self, z: &[&[f64]], _par: bool) -> Result<(Vec<Vec<f64>>, usize), String> {
+        let d = self.0(DD::new(z[0][0], z[1][0])).1;
+        let ld = ld_for(1);
+        let col = |x: f64| (0..ld).map(|i| if i == 0 { x } else { 0.0 }).collect();
+        Ok((vec![col(d.hi), col(d.lo)], ld))
+    }
+}
+
+/// The first contraction of a damped step is its full step's, whichever side of the root the full step lands on. For
+/// x^2 = 1 the full step contracts by 3/4 from 1/2, refused, and by 3/16 from 2; both runs take half of it, the first
+/// by the damping and the second by `lambda0`. The control is the difference of the norms, (theta - (1 - lambda)) /
+/// lambda^2 at least 0: right from 2, where the step's two terms have one sign, and 0 from 1/2, where they have not. A
+/// full first step gives theta_0 itself, bit for bit, and a report without a step gives 0.
 #[test]
-fn first_contraction_keeps_a_nan() {
-    let (mut rep, _, _) = dd_run(0.1, &opts(1e-28, 10.0, Damping::Correction));
-    assert!(rep.scale[0] == 1.0 && rep.first_contraction() == rep.theta[0]);
-    (rep.scale[0], rep.theta[0]) = (0.5, 0.75);
-    assert_eq!(rep.first_contraction(), 1.0);
-    rep.theta[0] = 0.25;
-    assert_eq!(rep.first_contraction(), 0.0);
-    rep.theta[0] = f64::NAN;
-    assert!(rep.first_contraction().is_nan());
-    rep.theta.clear();
-    assert_eq!(rep.first_contraction(), 0.0);
+fn first_contraction_is_the_full_steps() {
+    let square = One(|x| (x * x - DD::ONE, x.mul_f(2.0)));
+    let go = |x: f64, lambda0: f64| {
+        let o = NewtonOpts {
+            lambda0,
+            ..opts(1e-28, 10.0, Damping::Correction)
+        };
+        let rep = newton::<multisolver::Double, _>(&square, &mut vec![vec![x], vec![0.0]], &o).unwrap();
+        assert!(rep.converged && rep.theta_full.len() == rep.theta.len());
+        let (lam, theta) = (rep.scale[0], rep.theta[0]);
+        (
+            lam,
+            rep.first_contraction(),
+            ((theta - (1.0 - lam)) / (lam * lam)).max(0.0),
+        )
+    };
+    assert_eq!(go(0.5, 1.0), (0.5, 0.75, 0.0));
+    assert_eq!(go(2.0, 0.5), (0.5, 0.1875, 0.1875));
+    let (full, _, _) = dd_run(0.1, &opts(1e-28, 10.0, Damping::Correction));
+    assert!(full.scale.iter().all(|&l| l == 1.0) && full.theta_full == full.theta);
+    let (none, _, _) = dd_run(0.0, &opts(1.0, 10.0, Damping::Correction));
+    assert!(none.scale.is_empty() && none.first_contraction() == 0.0);
+}
+
+/// Half a step of the linear x = 0 in a norm in which the step is 2^-1073: its full step ends on the root, a contraction
+/// of 0, where lambda^2 times the step's norm is no double
+#[test]
+fn first_contraction_of_a_step_of_tiny_norm_is_a_number() {
+    let line = One(|x| (x, DD::ONE));
+    let o = NewtonOpts {
+        lambda0: 0.5,
+        max_iter: 1,
+        scaling: Scaling::Iterates { floor: 2f64.powi(1023) },
+        ..opts(0.0, 0.0, Damping::Correction)
+    };
+    let mut z = vec![vec![2f64.powi(-50)], vec![0.0]];
+    let rep = newton::<multisolver::Double, _>(&line, &mut z, &o).unwrap();
+    assert_eq!((rep.scale[0], rep.theta[0], rep.first_contraction()), (0.5, 0.5, 0.0));
+}
+
+/// The same with the new iterate's own correction. For x / sqrt(1 + x^2) = 0 from 1.1 the correction at the full step's
+/// end is 1.52 of the step, so half is taken; it lands past the root, near it. To second order in the step the full
+/// step's contraction reads 0.731, the difference of the norms 0.
+#[test]
+fn first_contraction_of_the_own_rule_is_the_full_steps() {
+    let slope = One(|x| {
+        let r = DD::ONE + x * x;
+        (x / r.sqrt(), DD::ONE / (r * r.sqrt()))
+    });
+    let mut z = vec![vec![1.1], vec![0.0]];
+    let rep = newton::<multisolver::Double, _>(&slope, &mut z, &opts(1e-28, 10.0, Damping::Own)).unwrap();
+    assert!(rep.converged && rep.scale[0] == 0.5 && rep.theta[0] < 0.5, "{rep:?}");
+    assert!(
+        (rep.first_contraction() - 0.7309).abs() < 1e-4,
+        "{}",
+        rep.first_contraction()
+    );
 }
 
 /// The slow rule with a damping that has none is an error, not a run without the rule

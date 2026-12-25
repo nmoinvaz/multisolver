@@ -157,6 +157,7 @@ pub fn newton_quasi<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P
             if theta < qopts.theta_max {
                 rep.scale.push(1.0);
                 rep.theta.push(theta);
+                rep.theta_full.push(theta);
                 rep.dz_bar.push(nv);
                 info.quasi_steps += 1;
                 zp = std::mem::replace(z, zt);
@@ -196,6 +197,7 @@ pub fn newton_quasi<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P
         };
         rep.scale.push(t.lam);
         rep.theta.push(t.theta);
+        rep.theta_full.push(t.full);
         rep.dz_bar.push(t.nbar);
         zp = std::mem::replace(z, t.zt);
         f = t.ft;
