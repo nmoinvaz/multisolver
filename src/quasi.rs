@@ -189,9 +189,9 @@ pub fn newton_quasi<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P
                 rep.stop = Stop::Refused;
                 return Ok((rep, info));
             }
-            Trial::Floor { f: ft, dz } => {
+            Trial::Floor { cut, dz } => {
                 rep.fnorm.push(fmax);
-                rep.stop = Stop::Floor { cut: fmax / ft, dz };
+                rep.stop = Stop::Floor { cut, dz };
                 return Ok((rep, info));
             }
         };

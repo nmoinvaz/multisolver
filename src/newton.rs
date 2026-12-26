@@ -88,13 +88,14 @@ pub struct NewtonOpts {
     /// the trial's own correction rule (`Damping::Own`), stop at an iterate whose correction has a max norm at most this
     pub tol_dz: f64,
     /// The floor rule: a full step (lambda 1) of max |dz| at most `floor_dz` that cuts max |F| by less than this
-    /// factor, or that the damping refuses, ends the run unconverged at the precision's floor ([`Stop::Floor`]). 10 is
-    /// the usual factor, and 0 (the default) turns the rule off. Only a step with factors formed at its own iterate
-    /// stops the run. A chord step that gains this little has its factors formed anew instead
-    /// ([`newton_chord`], [`crate::ladder`]). [`newton_with`] takes every factorization it is given as formed at the
-    /// step's iterate, so give it reused factors ([`reuse`]) only with the rule off. The rule assumes Newton's
-    /// quadratic rate: factors whose linear contraction is above 1 / floor_cut (f64 factors of a Jacobian of
-    /// condition above about 10^14) end the run early.
+    /// factor ends the run unconverged at the precision's floor ([`Stop::Floor`]), whether the damping takes it or
+    /// refuses it. The correction rule halves a refused step of a larger cut as it does a longer step; Armijo's rule and
+    /// the trial's own correction rule end the run there too. 10 is the usual factor, and 0 (the default) turns the rule
+    /// off. Only a step with factors formed at its own iterate stops the run. A chord step that gains this little has
+    /// its factors formed anew instead ([`newton_chord`], [`crate::ladder`]). [`newton_with`] takes every factorization
+    /// it is given as formed at the step's iterate, so give it reused factors ([`reuse`]) only with the rule off. The
+    /// rule assumes Newton's quadratic rate: factors whose linear contraction is above 1 / floor_cut (f64 factors of a
+    /// Jacobian of condition above about 10^14) end the run early.
     pub floor_cut: f64,
     /// the floor rule's bound on the step, max |dz| over the unknowns (absolute, from the hi parts): a larger step is
     /// far from the solution, where a small cut is the damping's, not the floor's (default 1e-12)
@@ -842,8 +843,8 @@ impl SlowCount {
 /// `min(mu, lambda / 2)`, and one retry per step at `min(1, mu)` when that is 4 lambda or more, all norms those of
 /// `opts.scaling` at the step.
 ///
-/// The floor rule ([`NewtonOpts::floor_cut`]) ends the loop at a full step that gains too little, or that the test
-/// refuses when its max |dz| is at most `floor_dz` (no halvings follow then). With factors not formed at the step's
+/// The floor rule ([`NewtonOpts::floor_cut`]) ends the loop at a full step of max |dz| at most `floor_dz` that gains
+/// too little, taken when it passes the test, else left out with no halvings. With factors not formed at the step's
 /// iterate it marks them stale instead, so that the next step forms new ones. A refused step with such factors is
 /// left out and retried from the same iterate.
 fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>>(
@@ -896,9 +897,9 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
                 rep.stop = Stop::Refused;
                 return Ok(rep);
             }
-            Trial::Floor { f: ft, dz } => {
+            Trial::Floor { cut, dz } => {
                 rep.fnorm.push(fmax);
-                rep.stop = Stop::Floor { cut: fmax / ft, dz };
+                rep.stop = Stop::Floor { cut, dz };
                 return Ok(rep);
             }
         };
@@ -984,9 +985,9 @@ pub(crate) enum Trial<P: Precision<Native>> {
     Taken(Taken<P>),
     /// no lambda above 2^-max_halvings passed the test
     Refused,
-    /// the full step refused at the floor rule's max |dz| = dz, the trial's max |F| f (`NewtonOpts::floor_cut`)
+    /// the full step, of max |dz| = dz, refused and cutting max |F| by only `cut` (`NewtonOpts::floor_cut`)
     Floor {
-        f: f64,
+        cut: f64,
         dz: f64,
     },
 }
@@ -1000,9 +1001,9 @@ pub(crate) type Prev<P> = Option<(
 
 /// One step of the correction rule from z, where the residual is f and `lu` the factors: the trials of
 /// `newton_correction`'s documentation until one is accepted, `Trial::Refused` once lambda falls below
-/// 2^-max_halvings, and `Trial::Floor` at once when the floor rule is on, the first trial is the full step, it is
-/// refused, and max |dz| is at most `floor_dz`; the norms are `wnorm`'s with the weights w (the last step's
-/// corrections among them, as NLEQ-ERR rescales them)
+/// 2^-max_halvings, and `Trial::Floor` at once when the first trial is the full step, it is refused, max |dz| is at
+/// most `floor_dz`, and it gains too little by the floor rule (`slow`); the norms are `wnorm`'s with the weights w (the
+/// last step's corrections among them, as NLEQ-ERR rescales them)
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn correction_step<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>>(
     pr: &Pr,
@@ -1065,13 +1066,10 @@ pub(crate) fn correction_step<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: 
         let nd = norm_terms::<P>(d, w, &mut work);
         let mu = 0.5 * ndz * lam * lam / nd;
         if theta.is_nan() || theta >= 1.0 - lam / 4.0 {
-            if first && lam == 1.0 && opts.floor_cut > 0.0 {
-                let dzmax = max_abs::<P>(&dz);
-                if dzmax <= opts.floor_dz {
-                    return Ok(Trial::Floor {
-                        f: max_abs::<P>(&ft),
-                        dz: dzmax,
-                    });
+            if first && lam == 1.0 {
+                match slow::<P>(opts, max_abs::<P>(f), max_abs::<P>(&ft), &dz) {
+                    Some((cut, dz)) if dz <= opts.floor_dz => return Ok(Trial::Floor { cut, dz }),
+                    _ => {}
                 }
             }
             first = false;
