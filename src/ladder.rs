@@ -3,9 +3,9 @@
 //! ([`NewtonOpts::floor_cut`]). The next stage then continues from that state in a higher precision.
 //!
 //! A residual in double-double has a floor of about 2^-106 of its terms, so a tolerance below it is not a stop rule:
-//! the floor rule ends the stage at the first full step that cuts max |F| by less than `floor_cut` (10) with max |dz| at
-//! most `floor_dz`, or that the damping refuses there. A stage also ends at its own `max_iter` and at a refused step.
-//! Two ladders are typical:
+//! the floor rule ends the stage at the first full step of max |dz| at most `floor_dz` that cuts max |F| by less than
+//! `floor_cut` (10), whether the damping takes it or refuses it. A stage also ends at its own `max_iter` and at a
+//! refused step. Two ladders are typical:
 //!
 //! * the residuals': double-double, quad-double and octo-double residuals with one Jacobian and solve, the later
 //!   stages taking chord steps with the last factors formed;

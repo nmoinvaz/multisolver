@@ -292,6 +292,95 @@ fn floor_control_without_the_step_bound_stops_early() {
     }
 }
 
+/// F(x, y) = (x - 1, y^2 - 10 H^2) in double-double: a linear equation of the larger residual and one whose unknown and
+/// residual are tiny. From y = H the full step goes to 5.5 H, past the root sqrt(10) H, and y's simplified correction
+/// is 2.25 of its step. `residuals` counts the evaluations.
+struct Tiny {
+    residuals: Cell<usize>,
+}
+
+const H: f64 = 1e-14;
+
+impl Problem<multisolver::Double> for Tiny {
+    fn len(&self) -> usize {
+        2
+    }
+    fn residual(&self, z: &[&[f64]], _par: bool) -> Result<Vec<DD>, String> {
+        self.residuals.set(self.residuals.get() + 1);
+        let (x, y) = (DD::new(z[0][0], z[1][0]), DD::new(z[0][1], z[1][1]));
+        Ok(vec![x - DD::ONE, y * y - DD::from_f64(10.0 * H * H)])
+    }
+    fn jacobian(&self, z: &[&[f64]], _par: bool) -> Result<(Vec<Vec<f64>>, usize), String> {
+        let ld = ld_for(2);
+        let mut c = vec![vec![0.0; 2 * ld]; 2];
+        c[0][0] = 1.0;
+        (c[0][ld + 1], c[1][ld + 1]) = (2.0 * z[0][1], 2.0 * z[1][1]);
+        Ok((c, ld))
+    }
+}
+
+/// `newton` and `newton_quasi` without updates on `Tiny` from (x, H) to max |F| 1e-50, with the floor rule on: each
+/// one's report and residuals
+fn tiny_runs(x: f64, scaling: Scaling) -> [(multisolver::NewtonReport, usize); 2] {
+    let o = NewtonOpts {
+        scaling,
+        ..opts(1e-50, 10.0, Damping::Correction)
+    };
+    let q = multisolver::quasi::QuasiOpts {
+        max_updates: 0,
+        ..Default::default()
+    };
+    [false, true].map(|quasi| {
+        let pr = Tiny {
+            residuals: Cell::new(0),
+        };
+        let mut z = vec![vec![x, H], vec![0.0; 2]];
+        let rep = if quasi {
+            let f = |z: &[&[f64]]| multisolver::newton::exact::<multisolver::Double, _>(&pr, z, false);
+            multisolver::quasi::newton_quasi::<multisolver::Double, _, _>(&pr, &mut z, &o, &q, f)
+                .unwrap()
+                .0
+        } else {
+            newton::<multisolver::Double, _>(&pr, &mut z, &o).unwrap()
+        };
+        println!(
+            "x {x}, {scaling:?}, quasi {quasi}: {:?}, {} residuals, max |F| {:.3e}, lambda {:?}",
+            rep.stop,
+            pr.residuals.get(),
+            rep.fnorm.last().unwrap(),
+            rep.scale
+        );
+        (rep, pr.residuals.get())
+    })
+}
+
+/// A refused full step that cuts max |F| by a lot is not at the floor. From x = 1 + 9e-13 the full step's max |dz| is
+/// 9e-13, below `floor_dz`, and it cuts max |F| by more than 1e14. Pass: NLEQ-ERR's norm refuses it for y's sake, and
+/// the run takes a shorter step and converges. The control: the 2-norm, in which x's step dominates, takes the full one.
+#[test]
+fn a_refused_step_of_large_cut_is_no_floor() {
+    for (rep, _) in tiny_runs(1.0 + 9e-13, Scaling::Iterates { floor: 1e-16 }) {
+        assert!(rep.converged && rep.scale[0] < 1.0, "{rep:?}");
+    }
+    for (rep, _) in tiny_runs(1.0 + 9e-13, Scaling::None) {
+        assert!(rep.scale[0] == 1.0 && rep.fnorm[0] > 1e14 * rep.fnorm[1], "{rep:?}");
+    }
+}
+
+/// A refused full step of small max |dz| that cuts max |F| by less than 10 is at the floor. From x = 1 the full step is
+/// y's alone, and max |F| grows by 2.25. Pass: the run ends there at once, no step taken, after the two residuals of the
+/// start and the full step.
+#[test]
+fn a_refused_step_of_small_cut_is_the_floor() {
+    for (rep, residuals) in tiny_runs(1.0, Scaling::Iterates { floor: 1e-16 }) {
+        assert!(
+            matches!(rep.stop, Stop::Floor { cut, dz } if (0.44..0.45).contains(&cut) && dz < 1e-13),
+            "{rep:?}"
+        );
+        assert!(rep.scale.is_empty() && residuals == 2);
+    }
+}
+
 /// `newton_quasi` on the coupled problem from `rel` off the root (tol 1e-28), with `max_updates` updates at most per
 /// factorization and the slow rule at `slow_steps`: (report, factorizations, state)
 fn slow_run(rel: f64, max_updates: usize, slow_steps: usize) -> (multisolver::NewtonReport, usize, Vec<Vec<f64>>) {
