@@ -1,13 +1,15 @@
 //! The weak subspace, the sensitivities and Newton with a subspace removed, on a linear problem with a planted singular
 //! value decomposition: A = R diag(sigma) S^T with R and S products of Householder reflections I - v v^T / 2 (v of
 //! four ones, so every entry is dyadic and A is exact in double-double) and sigma = 2^-40, 2^-30, 1, 1.5, ...: its
-//! weakest right singular directions are the first two columns of S, with singular values 2^-40 and 2^-30.
+//! weakest right singular directions are the first two columns of S, with singular values 2^-40 and 2^-30, and its
+//! weakest left ones the first two columns of R.
 
 use multisolver::multidouble::linalg::ld_for;
+use multisolver::multidouble::precision::TransposeSolve;
 use multisolver::newton::NewtonOpts;
 use multisolver::prec::{nan_max, parts};
-use multisolver::subspace::{newton_deflated, weak_subspace, Factors};
-use multisolver::{Double, Problem, DD};
+use multisolver::subspace::{newton_deflated, weak_pairs, weak_subspace, Factors, WeakPairs};
+use multisolver::{Double, Native, Octo, Precision, Problem, Quad, DD};
 
 const N: usize = 8;
 
@@ -397,4 +399,165 @@ fn condition_estimate_near_overflow() {
     assert!(ok(inv, cond));
     assert!(!ok(f64::INFINITY, cond), "inverse-norm control did not fire");
     assert!(!ok(inv, f64::INFINITY), "condition control did not fire");
+}
+
+/// the factors in P of the planted matrix times 2^e
+fn factors<P: TransposeSolve<Native>>(e: i32) -> Factors<P> {
+    let (a, _) = planted();
+    let ld = ld_for(N);
+    let mut c = vec![vec![0.0; ld * N]; P::PARTS];
+    for (i, row) in a.iter().enumerate() {
+        for (j, v) in row.iter().enumerate() {
+            (c[0][j * ld + i], c[1][j * ld + i]) = (v.hi * 2f64.powi(e), v.lo * 2f64.powi(e));
+        }
+    }
+    Factors {
+        n: N,
+        lu: P::lu_factor(N, ld, c, false).unwrap(),
+        norm1: 0.0,
+    }
+}
+
+/// log2 of the largest errors of the two weakest pairs: [the right directions against S's columns, the left against
+/// R's, the singular values relative to 2^-40 and 2^-30], each pair's common sign taken from its right direction
+fn pair_errors<P: TransposeSolve<Native>>(p: &WeakPairs<P>) -> [f64; 3] {
+    let r = mul(&householder([0, 1, 2, 3]), &householder([2, 3, 4, 5]));
+    let (_, s) = planted();
+    let hi = |x: P::Scalar| P::to_dd(x).hi;
+    let mut e = [0.0f64; 3];
+    for k in 0..2 {
+        let i = (0..N)
+            .max_by(|&a, &b| s[a][k].hi.abs().total_cmp(&s[b][k].hi.abs()))
+            .unwrap();
+        let sign = P::from_dd(DD::from_f64((hi(p.right[k][i]) * s[i][k].hi).signum()));
+        for i in 0..N {
+            e[0] = nan_max(e[0], hi(p.right[k][i] * sign - P::from_dd(s[i][k])).abs());
+            e[1] = nan_max(e[1], hi(p.left[k][i] * sign - P::from_dd(r[i][k])).abs());
+        }
+        let want = P::from_dd(DD::from_f64(1.0 / sigma()[k]));
+        e[2] = nan_max(e[2], hi(p.sigma[k] * want - P::ONE).abs());
+    }
+    e.map(f64::log2)
+}
+
+/// Pass, written before the first run: from a random start, after 2, 4 and 8 rounds in double-, quad- and octo-double,
+/// the two weakest pairs' right directions, left directions and singular values are the planted ones to 2^(48 - 52
+/// parts), the solves' rounding times the condition number 2^43 and 2^5 of slack; continued from there at the same
+/// factors by one round they still are. Controls: without a round no error meets the bound; with the left and right
+/// directions exchanged the directions fail; and the f64 right directions of `weak_subspace`, taken to octo-double,
+/// miss its bound.
+#[test]
+fn weak_pairs_are_the_planted_ones_in_the_solves_precision() {
+    fn run<P: TransposeSolve<Native>>(name: &str, iters: usize) {
+        let f = factors::<P>(0);
+        let bound = 48.0 - 52.0 * P::PARTS as f64;
+        let ok = |e: [f64; 3]| e.map(|x| x <= bound);
+        let p = weak_pairs(&f, 2, iters, 7);
+        let e = pair_errors(&p);
+        let next = pair_errors(&p.at(&f, 1));
+        let raw = pair_errors(&weak_pairs(&f, 2, 0, 7));
+        println!("{name}: log2 of the errors (right, left, sigma) {e:.0?}, bound {bound}; without a round {raw:.0?}");
+        assert_eq!(
+            (ok(e), ok(next)),
+            ([true; 3], [true; 3]),
+            "{name}: {e:?}, continued {next:?}"
+        );
+        assert!(ok(raw) == [false; 3], "{name}: control without a round: {raw:?}");
+        let swapped = WeakPairs::<P> {
+            right: p.left,
+            left: p.right,
+            sigma: p.sigma,
+        };
+        assert_eq!(
+            ok(pair_errors(&swapped)),
+            [false, false, true],
+            "{name}: control, sides exchanged"
+        );
+    }
+    run::<Double>("double", 2);
+    run::<Quad>("quad", 4);
+    run::<Octo>("octo", 8);
+    let f = factors::<Octo>(0);
+    let mut p = weak_pairs(&f, 2, 8, 7);
+    let octo = |v: &Vec<f64>| {
+        v.iter()
+            .map(|&x| <Octo as Precision<Native>>::from_dd(DD::from_f64(x)))
+            .collect()
+    };
+    p.right = weak_subspace(&f, 2, 8, 7).0.iter().map(octo).collect();
+    let e = pair_errors(&p)[0];
+    assert!(
+        e > 48.0 - 52.0 * 8.0,
+        "control: f64 directions passed in octo-double, 2^{e:.0}"
+    );
+}
+
+/// Pass, written before the first run: with the planted matrix times 2^600 and 2^-600, where the squares of J^-T's
+/// columns underflow and overflow, the pairs in double-, quad- and octo-double are the planted ones to the bound of
+/// `weak_pairs_are_the_planted_ones_in_the_solves_precision`, the singular values times 2^600 and 2^-600. Control: read
+/// without that factor the singular values fail, and the directions do not.
+#[test]
+fn weak_pairs_at_extreme_scales() {
+    fn run<P: TransposeSolve<Native>>(name: &str, iters: usize) {
+        let ok = |p: &WeakPairs<P>| pair_errors(p).map(|x| x <= 48.0 - 52.0 * P::PARTS as f64);
+        for e in [600, -600] {
+            let mut p = weak_pairs(&factors::<P>(e), 2, iters, 7);
+            assert_eq!(ok(&p), [true, true, false], "{name}, 2^{e}: control, unscaled");
+            let back = P::from_dd(DD::from_f64(2f64.powi(-e)));
+            p.sigma.iter_mut().for_each(|s| *s = *s * back);
+            println!("{name}, 2^{e}: log2 of the errors {:.0?}", pair_errors(&p));
+            assert_eq!(ok(&p), [true; 3], "{name}, 2^{e}: {:?}", pair_errors(&p));
+        }
+    }
+    run::<Double>("double", 2);
+    run::<Quad>("quad", 4);
+    run::<Octo>("octo", 8);
+}
+
+/// Pass, written before the first run: of J = diag(1 + 2^-60, 1) from the unit vectors, and of J = diag(1, 1 + 2^-70)
+/// from the unit vectors turned by the angle of (3, 4) / 5, no iterations in double-double give the singular value 1
+/// first, the difference of the two to 2^-95 and the unit vectors to 2^-28 (the rotations end at 2^-100 of the columns'
+/// norms, which the relative gap 2^-69 of their squares turns into 2^-31). Controls: the pairs in the other order fail
+/// the order, and the turned start fails the directions.
+#[test]
+fn pairs_closer_than_an_f64_are_told_apart() {
+    let two = |d: [DD; 2]| {
+        let ld = ld_for(2);
+        let mut c = vec![vec![0.0; ld * 2]; 2];
+        for (j, v) in d.iter().enumerate() {
+            (c[0][j * ld + j], c[1][j * ld + j]) = (v.hi, v.lo);
+        }
+        Factors::<Double> {
+            n: 2,
+            lu: <Double as Precision<Native>>::lu_factor(2, ld, c, false).unwrap(),
+            norm1: 0.0,
+        }
+    };
+    // (the weakest first, by the gap; the largest error of the directions, weakest k)
+    let read = |p: &WeakPairs<Double>, k: usize, gap: f64| {
+        let first = ((p.sigma[1] - p.sigma[0]) - DD::from_f64(gap)).hi.abs() <= 2f64.powi(-95);
+        let off = |v: &[DD], k: usize| nan_max((v[k].hi.abs() - 1.0).abs(), v[1 - k].hi.abs());
+        let e = [&p.right, &p.left].map(|m| nan_max(off(&m[0], k), off(&m[1], 1 - k)));
+        (first, nan_max(e[0], e[1]))
+    };
+    let f = DD::from_f64;
+    let from = |right: Vec<Vec<DD>>| WeakPairs::<Double> {
+        left: right.clone(),
+        right,
+        sigma: vec![DD::ONE; 2],
+    };
+    let small = 2f64.powi(-28);
+    let units = from(vec![vec![DD::ONE, DD::ZERO], vec![DD::ZERO, DD::ONE]]);
+    let mut p = units.at(&two([DD::ONE + f(2f64.powi(-60)), DD::ONE]), 0);
+    let (first, off) = read(&p, 1, 2f64.powi(-60));
+    println!("diag(1 + 2^-60, 1): weakest first {first}, directions off by {off:.1e}");
+    assert!(first && off <= small);
+    p.sigma.reverse();
+    assert!(!read(&p, 1, 2f64.powi(-60)).0, "control, the other order");
+    let turned = from(vec![vec![f(0.6), f(0.8)], vec![f(-0.8), f(0.6)]]);
+    let p = turned.at(&two([DD::ONE, DD::ONE + f(2f64.powi(-70))]), 0);
+    let (first, off) = read(&p, 0, 2f64.powi(-70));
+    println!("diag(1, 1 + 2^-70), turned: weakest first {first}, directions off by {off:.1e}");
+    assert!(first && off <= small);
+    assert!(read(&turned, 0, 0.0).1 > small, "control, the turned start");
 }

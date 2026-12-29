@@ -1,5 +1,6 @@
 //! The weakly determined directions of a problem at a point, and what uses them: the w weakest right singular
-//! directions of the Jacobian by inverse subspace iteration on (J^T J)^-1 and Rayleigh-Ritz, Newton's method with its
+//! directions of the Jacobian by inverse subspace iteration on (J^T J)^-1 and Rayleigh-Ritz, the weakest singular
+//! triples, left directions included, in the precision of the solves ([`weak_pairs`]), Newton's method with its
 //! steps' components along such a subspace removed, and the sensitivities y = J^-T e_k of single unknowns to the
 //! residual (a change dF of the residual moves unknown k by -y . dF).
 //!
@@ -11,13 +12,14 @@
 use crate::gcr::recip;
 use crate::newton::{newton_with, Factored, NewtonOpts, NewtonReport};
 use crate::prec::nan_max;
-use crate::real::{ilog2, pow2};
+use crate::real::{hypot, ilog2, pow2};
 use crate::Problem;
 use multidouble::dd::DD;
 use multidouble::dense::{eigh, DdMat, MAX_SWEEPS};
 use multidouble::precision::{Precision, TransposeSolve};
 use multidouble::simd::Native;
 use rayon::prelude::*;
+use std::cmp::Ordering;
 
 /// The factors of J at a point, which solve with J and J^T, and ||J||_1 (the largest column sum of |J|, hi parts)
 pub struct Factors<P: TransposeSolve<Native>> {
@@ -202,6 +204,152 @@ pub fn weak_subspace<P: TransposeSolve<Native>>(
         .collect();
     let sigma = order.iter().map(|&k| 1.0 / lam[k].sqrt()).collect();
     (basis, sigma)
+}
+
+/// The weakest singular directions of J on both sides, in P: J right\[i\] = sigma\[i\] left\[i\], weakest first
+pub struct WeakPairs<P: Precision<Native>> {
+    /// orthonormal, in the space of the unknowns
+    pub right: Vec<Vec<P::Scalar>>,
+    /// orthonormal, in the space of the equations
+    pub left: Vec<Vec<P::Scalar>>,
+    pub sigma: Vec<P::Scalar>,
+}
+
+/// The w weakest singular triples of J at the factors, where [`weak_subspace`] gives the right directions alone and
+/// rounded to f64. A residual's component along left\[i\] is what the equations say about the unknowns' component
+/// along right\[i\], magnified by 1 / sigma\[i\] in the step.
+///
+/// Block inverse iteration alternates J^-T and J^-1 with the columns made orthonormal between them, `iters` times from
+/// a deterministic start (`seed`), so that J^-T J^-1 is never applied at once and the condition number is not squared.
+/// Each round shrinks the other directions by (sigma_w / sigma_(w+1))^2. One-sided Jacobi rotations (M. R. Hestenes,
+/// J. SIAM 6 (1958) 51) of J^-T times the right directions then give the pairs, the small singular values to about the
+/// relative accuracy of the solves. The solves run on rayon tasks; the result does not depend on it.
+pub fn weak_pairs<P: TransposeSolve<Native>>(f: &Factors<P>, w: usize, iters: usize, seed: u64) -> WeakPairs<P> {
+    let mut st = seed.max(1);
+    let mut start = || P::from_dd(DD::from_f64(wave(&mut st)));
+    let v = (0..w).map(|_| (0..f.n).map(|_| start()).collect()).collect();
+    pairs_from(f, v, iters)
+}
+
+impl<P: TransposeSolve<Native>> WeakPairs<P> {
+    /// The same number of triples at other factors, such as the next Newton iterate's, by `iters` rounds from these
+    /// right directions
+    pub fn at(&self, f: &Factors<P>, iters: usize) -> WeakPairs<P> {
+        pairs_from(f, self.right.clone(), iters)
+    }
+}
+
+fn pairs_from<P: TransposeSolve<Native>>(f: &Factors<P>, mut v: Vec<Vec<P::Scalar>>, iters: usize) -> WeakPairs<P> {
+    orthonormalize_in::<P>(&mut v);
+    let mut a: Vec<Vec<P::Scalar>> = v.par_iter().map(|x| f.solve_t(x)).collect();
+    for _ in 0..iters {
+        orthonormalize_in::<P>(&mut a);
+        v = a.par_iter().map(|x| f.solve(x)).collect();
+        orthonormalize_in::<P>(&mut v);
+        a = v.par_iter().map(|x| f.solve_t(x)).collect();
+    }
+    // the columns of a = J^-T v made orthogonal are left / sigma
+    let sc = unit_scale::<P>(a.iter().flatten());
+    a.iter_mut().flatten().for_each(|x| *x = *x * sc);
+    rotate::<P>(&mut a, &mut v);
+    let gain = |x: &Vec<P::Scalar>| {
+        let s = unit_scale::<P>(x);
+        let y: Vec<P::Scalar> = x.iter().map(|&a| a * s).collect();
+        rsqrt::<P>(dot_in::<P>(&y, &y)) * s * sc
+    };
+    let gains: Vec<P::Scalar> = a.iter().map(gain).collect();
+    let mut order: Vec<usize> = (0..v.len()).collect();
+    let hi = |x: P::Scalar| P::to_dd(x).hi;
+    order.sort_by(|&i, &j| {
+        let below = hi(gains[i] - gains[j]).partial_cmp(&0.0).unwrap_or(Ordering::Equal);
+        hi(gains[i]).total_cmp(&hi(gains[j])).then(below)
+    });
+    let sorted = |m: &[Vec<P::Scalar>]| {
+        let mut q: Vec<Vec<P::Scalar>> = order.iter().map(|&i| m[i].clone()).collect();
+        orthonormalize_in::<P>(&mut q);
+        q
+    };
+    WeakPairs {
+        right: sorted(&v),
+        left: sorted(&a),
+        sigma: order.iter().map(|&i| gains[i]).collect(),
+    }
+}
+
+fn dot_in<P: Precision<Native>>(a: &[P::Scalar], b: &[P::Scalar]) -> P::Scalar {
+    P::dot(a.iter().copied().zip(b.iter().copied()))
+}
+
+/// 1 / sqrt(a) in P: the f64 value refined by Newton's iteration, each step doubling the correct bits
+fn rsqrt<P: Precision<Native>>(a: P::Scalar) -> P::Scalar {
+    let half = P::from_dd(DD::from_f64(0.5));
+    let mut x = P::from_dd(DD::from_f64(1.0 / P::to_dd(a).hi.sqrt()));
+    for _ in 0..=P::PARTS.trailing_zeros() {
+        x = x + x * (P::ONE - a * x * x) * half;
+    }
+    x
+}
+
+/// the power of two that brings the largest |x| into [1, 2), so that x . x neither overflows nor underflows (1 where it
+/// is zero or not finite)
+fn unit_scale<'a, P: Precision<Native>>(x: impl IntoIterator<Item = &'a P::Scalar>) -> P::Scalar {
+    let m = x.into_iter().map(|&a| P::to_dd(a).hi.abs()).fold(0.0, nan_max);
+    if m > 0.0 && m.is_finite() {
+        P::from_dd(DD::from_f64(pow2(-ilog2(m).clamp(-1000, 1000))))
+    } else {
+        P::ONE
+    }
+}
+
+/// the columns made orthonormal in P by modified Gram-Schmidt, twice
+fn orthonormalize_in<P: Precision<Native>>(v: &mut [Vec<P::Scalar>]) {
+    for _ in 0..2 {
+        for j in 0..v.len() {
+            let (head, tail) = v.split_at_mut(j);
+            let x = &mut tail[0];
+            let sc = unit_scale::<P>(x.iter());
+            x.iter_mut().for_each(|a| *a = *a * sc);
+            for q in head.iter() {
+                let c = dot_in::<P>(q, x);
+                x.iter_mut().zip(q).for_each(|(a, &b)| *a = *a - c * b);
+            }
+            let s = rsqrt::<P>(dot_in::<P>(x, x));
+            x.iter_mut().for_each(|a| *a = *a * s);
+        }
+    }
+}
+
+/// Rotations of the columns of v that make those of a orthogonal to P's rounding (one-sided Jacobi). The angles are
+/// f64, so near the end each sweep gains about 50 bits, and the rotations are orthogonal to P's rounding.
+fn rotate<P: Precision<Native>>(a: &mut [Vec<P::Scalar>], v: &mut [Vec<P::Scalar>]) {
+    let hi = |x: P::Scalar| P::to_dd(x).hi;
+    let small = pow2(4 - 52 * P::PARTS as i32);
+    for _ in 0..30 + P::PARTS {
+        let mut turned = false;
+        for j in 1..a.len() {
+            for i in 0..j {
+                let (p, q) = (dot_in::<P>(&a[i], &a[i]), dot_in::<P>(&a[j], &a[j]));
+                let r = hi(dot_in::<P>(&a[i], &a[j]));
+                // NaN ends the sweeps, and shows in the result
+                if r.abs() > small * hi(p).sqrt() * hi(q).sqrt() {
+                    turned = true;
+                    let z = hi(q - p) / (2.0 * r);
+                    let t = P::from_dd(DD::from_f64(z.signum() / (z.abs() + hypot(z, 1.0))));
+                    let c = rsqrt::<P>(P::ONE + t * t);
+                    let s = c * t;
+                    for m in [&mut *a, &mut *v] {
+                        let (x, y) = m.split_at_mut(j);
+                        for (g, h) in x[i].iter_mut().zip(y[0].iter_mut()) {
+                            (*g, *h) = (c * *g - s * *h, s * *g + c * *h);
+                        }
+                    }
+                }
+            }
+        }
+        if !turned {
+            break;
+        }
+    }
 }
 
 /// x minus its component in the span of the linearly independent f64 vectors of `basis`, in P. Each vector is scaled
