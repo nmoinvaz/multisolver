@@ -217,3 +217,53 @@ fn gcr_does_not_stop_on_a_zero_step_below_the_floor() {
     );
     assert!(x != want, "control did not fire");
 }
+
+/// The largest relative error of x over diagonal systems of 1 to 6 unknowns, a_i = 3 + i / 7 and x_i = 1 + i / 3, with
+/// 1 / (2 a_i + i) as the preconditioner, and whether every solve converged. n steps exhaust the Krylov space.
+fn exhausted<P: Precision<Native>>(coef: Coef) -> (f64, bool) {
+    let f = |v: f64| P::from_dd(DD::from_f64(v));
+    let (mut worst, mut all) = (0.0, true);
+    for n in 1..=6 {
+        let a: Vec<P::Scalar> = (0..n).map(|i| f(3.0 + i as f64 / 7.0)).collect();
+        let x: Vec<P::Scalar> = (0..n).map(|i| f(1.0 + i as f64 / 3.0)).collect();
+        let times = |u: &[P::Scalar]| -> Vec<P::Scalar> { u.iter().zip(&a).map(|(&u, &a)| u * a).collect() };
+        let near = |r: &[P::Scalar]| {
+            let m = (0..n).map(|i| f(1.0 / (6.0 + 9.0 * i as f64 / 7.0)));
+            Ok(r.iter().zip(m).map(|(&r, m)| r * m).collect())
+        };
+        let opts = GcrOpts {
+            coef,
+            step_tol: 1e-12,
+            ..Default::default()
+        };
+        let (y, info) = gcr::<P>(|u| Ok(times(u)), near, &times(&x), &opts).unwrap();
+        all &= info.converged && info.products <= n + 1;
+        for (&y, &x) in y.iter().zip(&x) {
+            worst = nan_max(worst, (P::to_dd(y - x).hi / P::to_dd(x).hi).abs());
+        }
+    }
+    (worst, all)
+}
+
+/// Pass, written before the first run: on systems of 1 to 6 unknowns the loop ends converged once the Krylov space is
+/// exhausted, after at most one product more than unknowns, with x to 1e-28 in double-double, 1e-58 in quad-double
+/// and 1e-14 with f64 coefficients. Control: a singular system, whose space ends before r is small, is not converged.
+#[test]
+fn an_exhausted_space_ends_the_loop() {
+    let (d, q, c) = (
+        exhausted::<Double>(Coef::Full),
+        exhausted::<Quad>(Coef::Full),
+        exhausted::<Double>(Coef::F64),
+    );
+    println!(
+        "largest error: double-double {:.1e}, quad-double {:.1e}, f64 coefficients {:.1e}",
+        d.0, q.0, c.0
+    );
+    assert!(d.1 && d.0 <= 1e-28, "{d:?}");
+    assert!(q.1 && q.0 <= 1e-58, "{q:?}");
+    assert!(c.1 && c.0 <= 1e-14, "{c:?}");
+    let singular = |u: &[DD]| Ok(vec![u[0] * DD::from_f64(3.0), DD::ZERO]);
+    let b = [DD::ONE, DD::ONE];
+    let (_, info) = gcr::<Double>(singular, |r| Ok(r.to_vec()), &b, &GcrOpts::default()).unwrap();
+    assert!(!info.converged, "control did not fire");
+}

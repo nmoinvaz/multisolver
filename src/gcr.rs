@@ -18,8 +18,9 @@
 //! factor `nu`, or left it at most max(step_tol, n u) |b| with a nonzero step, u the unit roundoff of the
 //! coefficients. An iteration in which GMRES stagnates leaves x unchanged without having converged, while r at its
 //! rounding floor stops falling once x has. An exactly zero step is stagnation even below the floor. The loop also
-//! stops, converged, when r is exactly zero, and, not converged, after `max_products` products or when a direction's
-//! image vanishes.
+//! stops, converged, when r is exactly zero, and, not converged, after `max_products` products. A direction whose image
+//! lies in the span of the earlier ones to rounding, and so carries no information, ends it as well: converged when r
+//! is at its rounding floor, where the Krylov space holds the solution, and not converged when A is singular.
 //!
 //! [`Refined`] is a Newton matrix whose solves are this loop on the exact Jacobian-vector products of a [`Jvp`]
 //! problem, preconditioned by an approximate factorization, and [`newton_refined`] runs the damped Newton loops with
@@ -77,7 +78,7 @@ impl Default for GcrOpts {
 }
 
 /// What [`gcr`] did: the products formed, the relative change |c u| / |x| of each iteration, and whether it converged
-/// (r exactly zero, or `confirm` small changes in a row)
+/// (r exactly zero, `confirm` small changes in a row, or r at its rounding floor when the Krylov space is exhausted)
 #[derive(Clone, Debug, Default)]
 pub struct GcrInfo {
     pub products: usize,
@@ -142,6 +143,7 @@ pub fn gcr<P: Precision<Native>>(
         Coef::F64 => pow2(-52),
     };
     let floor = rn * opts.step_tol.max(n as f64 * unit);
+    let rounding = 4.0 * rn * unit;
     // whether the last iteration reduced |r| by the factor nu; the first takes the residual
     let mut fell = true;
     loop {
@@ -159,6 +161,7 @@ pub fn gcr<P: Precision<Native>>(
         let mut u = precond(src)?;
         let mut w = apply(&u)?;
         info.products += 1;
+        let whole = norm2::<P>(&w);
         for _ in 0..2 {
             for d in &dirs {
                 let beta = match opts.coef {
@@ -170,8 +173,10 @@ pub fn gcr<P: Precision<Native>>(
             }
         }
         let nw = norm2::<P>(&w);
-        // a vanished image with r nonzero: not converged
-        if nw.is_nan() || nw <= 0.0 {
+        // an image that cancels to rounding: u is noise, and its scaled step would be too
+        let lost = (n + dirs.len()) as f64;
+        if nw.is_nan() || nw <= lost * pow2(-52 * P::PARTS as i32) * whole {
+            info.converged = rn <= lost * rounding;
             break;
         }
         let s = P::from_dd(DD::from_f64(1.0 / nw));
