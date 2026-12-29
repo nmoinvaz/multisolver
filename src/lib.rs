@@ -13,6 +13,7 @@
 //! * [`quasi`]: Newton's method with Broyden's updates between its factorizations (Deuflhard's QNERR);
 //! * [`gcr`]: a preconditioned Krylov solver (GMRES in its GCR form) on exact Jacobian-vector products, and the Newton
 //!   method whose steps it refines from an approximate factorization;
+//! * [`krylov`]: the Newton-Krylov method on one kept preconditioner, formed again only when it has worn out;
 //! * [`homotopy`]: a homotopy in a held offset, F(z) - a - (1 - t) b from a start that solves it at t = 0, with step
 //!   control that stops at a fold;
 //! * [`lm`]: the Levenberg-Marquardt method, for starts where Newton's method stalls or its Jacobian is singular;
@@ -84,6 +85,7 @@ pub mod extrap;
 pub mod gcr;
 pub mod homotopy;
 pub mod kantorovich;
+pub mod krylov;
 pub mod ladder;
 pub mod lm;
 pub mod locate;

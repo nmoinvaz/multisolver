@@ -25,7 +25,8 @@
 //! [`Refined`] is a Newton matrix whose solves are this loop on the exact Jacobian-vector products of a [`Jvp`]
 //! problem, preconditioned by an approximate factorization, and [`newton_refined`] runs the damped Newton loops with
 //! it. The steps are then exact Newton steps to the loop's tolerance, at the cost of a few products each, where the
-//! approximate factorization alone converges only linearly.
+//! approximate factorization alone converges only linearly. [`crate::krylov`] keeps one factorization over a whole run,
+//! and over several.
 use crate::newton::{convert, newton_with, norm2, Factored, NewtonOpts, NewtonReport};
 use crate::prec::parts;
 use crate::real::pow2;
