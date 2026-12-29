@@ -149,6 +149,12 @@ impl<P: Precision<Native>, C: Factored<P>> Factored<P> for Lu<C> {
             _ => Ok(Factored::<P>::solve_neg(self, r)),
         }
     }
+    fn last_converged(&self) -> bool {
+        match self {
+            Lu::Caller(c) => c.last_converged(),
+            _ => true,
+        }
+    }
 }
 
 /// The factors of no caller: [`newton_ladder`]'s, which has none to give

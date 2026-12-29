@@ -85,7 +85,8 @@ pub struct NewtonOpts {
     pub tol: f64,
     /// with the correction rule, also stop after a full step whose simplified correction has a norm at most this (0:
     /// off); unlike max |F| it does not depend on the rows' scaling, and with `Scaling::Iterates` it is relative. With
-    /// the trial's own correction rule (`Damping::Own`), stop at an iterate whose correction has a max norm at most this
+    /// the trial's own correction rule (`Damping::Own`), stop at an iterate whose correction has a max norm at most this.
+    /// The correction of a solve that ended short ([`Factored::last_converged`]) does not stop the run.
     pub tol_dz: f64,
     /// The floor rule: a full step (lambda 1) of max |dz| at most `floor_dz` that cuts max |F| by less than this
     /// factor ends the run unconverged at the precision's floor ([`Stop::Floor`]), whether the damping takes it or
@@ -358,6 +359,11 @@ pub trait Factored<P: Precision<Native>> {
     fn try_solve_neg(&self, r: &[P::Scalar]) -> Result<Vec<P::Scalar>, String> {
         Ok(self.solve_neg(r))
     }
+    /// Whether the last solve reached its tolerance, as a direct one always does. A small correction from an iterative
+    /// solve that ended short says nothing of the distance to the root, so the loops' `tol_dz` does not stop on it.
+    fn last_converged(&self) -> bool {
+        true
+    }
 }
 
 impl<P: Precision<Native>, F: Factored<P>> Factored<P> for Rc<F> {
@@ -366,6 +372,9 @@ impl<P: Precision<Native>, F: Factored<P>> Factored<P> for Rc<F> {
     }
     fn try_solve_neg(&self, r: &[P::Scalar]) -> Result<Vec<P::Scalar>, String> {
         (**self).try_solve_neg(r)
+    }
+    fn last_converged(&self) -> bool {
+        (**self).last_converged()
     }
 }
 
@@ -928,7 +937,7 @@ fn newton_correction<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<
                 return Ok(rep);
             }
         }
-        if opts.tol_dz > 0.0 && t.lam == 1.0 && t.nbar <= opts.tol_dz {
+        if opts.tol_dz > 0.0 && t.lam == 1.0 && t.nbar <= opts.tol_dz && lu.last_converged() {
             rep.fnorm.push(max_abs::<P>(&f));
             rep.converged = true;
             rep.stop = Stop::TolDz;
@@ -1309,7 +1318,7 @@ fn newton_own<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>>(
             rep.stop = Stop::Tol;
             return Ok(rep);
         }
-        let (_, fresh, dz) = match at_z.take() {
+        let (lu, fresh, dz) = match at_z.take() {
             Some(a) => a,
             None => {
                 let (lu, fresh) = src.get(&parts(z))?;
@@ -1318,7 +1327,7 @@ fn newton_own<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P>>(
             }
         };
         let ndz = max_abs::<P>(&dz);
-        if opts.tol_dz > 0.0 && ndz <= opts.tol_dz {
+        if opts.tol_dz > 0.0 && ndz <= opts.tol_dz && lu.last_converged() {
             rep.converged = true;
             rep.stop = Stop::TolDz;
             return Ok(rep);

@@ -296,6 +296,9 @@ impl<P: Precision<Native>, Pr: Jvp<P> + ?Sized, F: Factored<P>> Factored<P> for 
         *self.last.borrow_mut() = info;
         Ok(x)
     }
+    fn last_converged(&self) -> bool {
+        self.last.borrow().converged
+    }
 }
 
 /// Newton's method, damped as [`crate::newton::newton`], with each step's solves refined by [`gcr`] on the exact
@@ -339,6 +342,9 @@ impl<P: Precision<Native>, Pr: Jvp<P> + ?Sized, F: Factored<P>> Factored<P> for 
     }
     fn try_solve_neg(&self, r: &[P::Scalar]) -> Result<Vec<P::Scalar>, String> {
         self.0.try_solve_neg(r)
+    }
+    fn last_converged(&self) -> bool {
+        self.0.last_converged()
     }
 }
 
