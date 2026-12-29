@@ -26,13 +26,14 @@
 //! problem, preconditioned by an approximate factorization, and [`newton_refined`] runs the damped Newton loops with
 //! it. The steps are then exact Newton steps to the loop's tolerance, at the cost of a few products each, where the
 //! approximate factorization alone converges only linearly.
-use crate::newton::{newton_with, norm2, Factored, NewtonOpts, NewtonReport};
+use crate::newton::{convert, newton_with, norm2, Factored, NewtonOpts, NewtonReport};
 use crate::prec::parts;
 use crate::real::pow2;
 use crate::Jvp;
 use multidouble::dd::DD;
 use multidouble::precision::Precision;
 use multidouble::simd::Native;
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 
 /// How [`gcr`] forms its coefficients
@@ -58,6 +59,8 @@ pub struct GcrOpts {
     pub step_tol: f64,
     /// changes in a row below step_tol that end the loop
     pub confirm: usize,
+    /// a change counts only once |r| <= res_tol |b| too (infinity, the default, asks nothing of the residual)
+    pub res_tol: f64,
     pub coef: Coef,
     /// the residual's direction is taken after an iteration that reduced |r| to at most nu times its norm before, the
     /// Krylov vector after one that did not (f64::INFINITY gives GCR's residual directions only, which break down
@@ -71,6 +74,7 @@ impl Default for GcrOpts {
             max_products: 30,
             step_tol: 1e-28,
             confirm: 1,
+            res_tol: f64::INFINITY,
             coef: Coef::Full,
             nu: 0.9,
         }
@@ -78,7 +82,8 @@ impl Default for GcrOpts {
 }
 
 /// What [`gcr`] did: the products formed, the relative change |c u| / |x| of each iteration, and whether it converged
-/// (r exactly zero, `confirm` small changes in a row, or r at its rounding floor when the Krylov space is exhausted)
+/// (r exactly zero, `confirm` small changes in a row at a residual within `res_tol`, or r at its rounding floor when
+/// the Krylov space is exhausted)
 #[derive(Clone, Debug, Default)]
 pub struct GcrInfo {
     pub products: usize,
@@ -114,32 +119,57 @@ fn axpy<P: Precision<Native>>(c: P::Scalar, x: &[P::Scalar], y: &mut [P::Scalar]
     }
 }
 
-/// a direction of [`gcr`]: u, its image w = A u (both scaled so that |w| = 1 in f64), and 1 / (w . w)
-struct Dir<P: Precision<Native>> {
+/// a direction of [`gcr_in`]: u, its image w = A u (both scaled so that |w| = 1 in f64), and 1 / (w . w)
+struct Dir<P: Precision<Native>, K: Precision<Native>> {
     u: Vec<P::Scalar>,
-    w: Vec<P::Scalar>,
-    inv: P::Scalar,
+    w: Vec<K::Scalar>,
+    inv: K::Scalar,
+}
+
+/// x in Q: exactly in a wider precision, rounded in a narrower one, and its own bits in P
+pub(crate) fn to<P: Precision<Native>, Q: Precision<Native>>(x: P::Scalar) -> Q::Scalar {
+    match (&x as &dyn Any).downcast_ref::<Q::Scalar>() {
+        Some(&same) => same,
+        None => convert::<P, Q>(x),
+    }
 }
 
 /// x A-solved by GMRES on A M^-1 in its GCR form (the module's documentation): `apply(u)` = A u, exact in P, and
 /// `precond(r)` = M^-1 r. Returns x and what the loop did. The first iteration's x is M^-1 b, the plain
 /// preconditioned solve.
 pub fn gcr<P: Precision<Native>>(
-    mut apply: impl FnMut(&[P::Scalar]) -> Result<Vec<P::Scalar>, String>,
+    apply: impl FnMut(&[P::Scalar]) -> Result<Vec<P::Scalar>, String>,
     precond: impl Fn(&[P::Scalar]) -> Result<Vec<P::Scalar>, String>,
     b: &[P::Scalar],
+    opts: &GcrOpts,
+) -> Result<(Vec<P::Scalar>, GcrInfo), String> {
+    gcr_in::<P, P>(apply, precond, b, opts)
+}
+
+/// [`gcr`] with x and the directions u in P, and b, the residual r and the images w = A u in K, a precision no wider,
+/// with the coefficients formed in K. `apply(u)` is A u for u in P, rounded to K, and `precond(r)` is M^-1 r in P.
+///
+/// Along a weak direction of A, u = M^-1 r is larger than its image by up to A's condition number. A u then cancels,
+/// and with u rounded to K the image misses A u by K's rounding times |A| |u|: r still falls, but no longer is
+/// b - A x. With u in P only A's products need P, and the orthogonalization, whose cost grows with the square of the
+/// iterations, stays in K. x reaches the accuracy of r, K's, not P's.
+pub fn gcr_in<P: Precision<Native>, K: Precision<Native>>(
+    mut apply: impl FnMut(&[P::Scalar]) -> Result<Vec<K::Scalar>, String>,
+    precond: impl Fn(&[K::Scalar]) -> Result<Vec<P::Scalar>, String>,
+    b: &[K::Scalar],
     opts: &GcrOpts,
 ) -> Result<(Vec<P::Scalar>, GcrInfo), String> {
     let n = b.len();
     let mut x = vec![P::ZERO; n];
     let mut r = b.to_vec();
-    let mut dirs: Vec<Dir<P>> = Vec::new();
+    let mut dirs: Vec<Dir<P, K>> = Vec::new();
     let mut info = GcrInfo::default();
     let mut run = 0;
-    let mut rn = norm2::<P>(&r);
+    let mut rn = norm2::<K>(&r);
+    let most = rn * opts.res_tol;
     // the residual reached with step_tol, or at most the coefficients' rounding floor, n times their unit roundoff
     let unit = match opts.coef {
-        Coef::Full => pow2(-52 * P::PARTS as i32),
+        Coef::Full => pow2(-52 * K::PARTS as i32),
         Coef::F64 => pow2(-52),
     };
     let floor = rn * opts.step_tol.max(n as f64 * unit);
@@ -161,46 +191,46 @@ pub fn gcr<P: Precision<Native>>(
         let mut u = precond(src)?;
         let mut w = apply(&u)?;
         info.products += 1;
-        let whole = norm2::<P>(&w);
+        let whole = norm2::<K>(&w);
         for _ in 0..2 {
             for d in &dirs {
                 let beta = match opts.coef {
-                    Coef::Full => dot::<P>(&d.w, &w) * d.inv,
-                    Coef::F64 => P::from_dd(DD::from_f64(dot64::<P>(&d.w, &w))),
+                    Coef::Full => dot::<K>(&d.w, &w) * d.inv,
+                    Coef::F64 => K::from_dd(DD::from_f64(dot64::<K>(&d.w, &w))),
                 };
-                axpy::<P>(-beta, &d.w, &mut w);
-                axpy::<P>(-beta, &d.u, &mut u);
+                axpy::<K>(-beta, &d.w, &mut w);
+                axpy::<P>(to::<K, P>(-beta), &d.u, &mut u);
             }
         }
-        let nw = norm2::<P>(&w);
+        let nw = norm2::<K>(&w);
         // an image that cancels to rounding: u is noise, and its scaled step would be too
         let lost = (n + dirs.len()) as f64;
-        if nw.is_nan() || nw <= lost * pow2(-52 * P::PARTS as i32) * whole {
-            info.converged = rn <= lost * rounding;
+        if nw.is_nan() || nw <= lost * pow2(-52 * K::PARTS as i32) * whole {
+            info.converged = rn <= lost * rounding && rn <= most;
             break;
         }
-        let s = P::from_dd(DD::from_f64(1.0 / nw));
-        w.iter_mut().for_each(|v| *v = *v * s);
-        u.iter_mut().for_each(|v| *v = *v * s);
+        let s = DD::from_f64(1.0 / nw);
+        w.iter_mut().for_each(|v| *v = *v * K::from_dd(s));
+        u.iter_mut().for_each(|v| *v = *v * P::from_dd(s));
         let (c, inv) = match opts.coef {
             Coef::Full => {
-                let inv = recip::<P>(dot::<P>(&w, &w));
-                (dot::<P>(&w, &r) * inv, inv)
+                let inv = recip::<K>(dot::<K>(&w, &w));
+                (dot::<K>(&w, &r) * inv, inv)
             }
-            Coef::F64 => (P::from_dd(DD::from_f64(dot64::<P>(&w, &r))), P::ONE),
+            Coef::F64 => (K::from_dd(DD::from_f64(dot64::<K>(&w, &r))), K::ONE),
         };
-        axpy::<P>(c, &u, &mut x);
-        axpy::<P>(-c, &w, &mut r);
-        let rn1 = norm2::<P>(&r);
+        axpy::<P>(to::<K, P>(c), &u, &mut x);
+        axpy::<K>(-c, &w, &mut r);
+        let rn1 = norm2::<K>(&r);
         fell = rn1 <= opts.nu * rn;
         // at its rounding floor r stops falling without stagnating, but its steps still move x; a zero step is
         // stagnation at any residual, since an error along a weak direction of A barely shows in r
-        let counts = fell || (rn1 <= floor && P::to_dd(c).hi != 0.0);
+        let counts = fell || (rn1 <= floor && K::to_dd(c).hi != 0.0);
         rn = rn1;
-        let ch = P::to_dd(c).hi.abs() * norm2::<P>(&u) / norm2::<P>(&x).max(1e-300);
+        let ch = K::to_dd(c).hi.abs() * norm2::<P>(&u) / norm2::<P>(&x).max(1e-300);
         info.changes.push(ch);
         dirs.push(Dir { u, w, inv });
-        run = if dirs.len() > 1 && counts && ch <= opts.step_tol {
+        run = if dirs.len() > 1 && counts && ch <= opts.step_tol && rn <= most {
             run + 1
         } else {
             0
