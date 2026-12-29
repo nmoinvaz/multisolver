@@ -240,6 +240,7 @@ impl<P: Precision<Native>, Pr: Problem<P> + ?Sized> Without<'_, P, Pr> {
         };
         let f = self.pr.residual(z, par)?;
         let a = lu.try_solve_neg(&f)?;
+        let converged = lu.last_converged();
         if a.len() != w.len() {
             return Err(format!("Without: a solve of {} rows, not {}", a.len(), w.len()));
         }
@@ -250,17 +251,18 @@ impl<P: Precision<Native>, Pr: Problem<P> + ?Sized> Without<'_, P, Pr> {
         }
         Ok(WithoutFactors {
             lu,
-            rank_one: Some(RankOne { a, w, c, im }),
+            rank_one: Some(RankOne { a, w, c, im, converged }),
         })
     }
 }
 
-/// a = -J^-1 F, w, c = 1 / (1 - w . a) and 1 / M of [`WithoutFactors`]
+/// a = -J^-1 F, w, c = 1 / (1 - w . a) and 1 / M of [`WithoutFactors`], and whether a's solve converged
 struct RankOne<P: Precision<Native>> {
     a: Vec<P::Scalar>,
     w: Vec<P::Scalar>,
     c: P::Scalar,
     im: P::Scalar,
+    converged: bool,
 }
 
 /// G's Newton matrix M (J + F w^T) at a point through factors of the problem's J there ([`Without::factors`]): each
@@ -289,6 +291,9 @@ impl<P: Precision<Native>, F: Factored<P>> Factored<P> for WithoutFactors<P, F> 
     }
     fn try_solve_neg(&self, r: &[P::Scalar]) -> Result<Vec<P::Scalar>, String> {
         Ok(self.finish(self.lu.try_solve_neg(r)?))
+    }
+    fn last_converged(&self) -> bool {
+        self.lu.last_converged() && self.rank_one.as_ref().is_none_or(|k| k.converged)
     }
 }
 

@@ -164,7 +164,7 @@ pub fn newton_quasi<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P
                 f = ft;
                 u.v = v;
                 slow_count.step::<P>(opts, (fmax, max_abs::<P>(&f)), &u.s[k + 1], false);
-                if opts.tol_dz > 0.0 && nv <= opts.tol_dz {
+                if opts.tol_dz > 0.0 && nv <= opts.tol_dz && u.lu.last_converged() {
                     rep.fnorm.push(max_abs::<P>(&f));
                     rep.converged = true;
                     rep.stop = Stop::TolDz;
@@ -201,7 +201,7 @@ pub fn newton_quasi<P: Precision<Native>, Pr: Problem<P> + ?Sized, F: Factored<P
         rep.dz_bar.push(t.nbar);
         zp = std::mem::replace(z, t.zt);
         f = t.ft;
-        if opts.tol_dz > 0.0 && t.lam == 1.0 && t.nbar <= opts.tol_dz {
+        if opts.tol_dz > 0.0 && t.lam == 1.0 && t.nbar <= opts.tol_dz && lu.last_converged() {
             rep.fnorm.push(max_abs::<P>(&f));
             rep.converged = true;
             rep.stop = Stop::TolDz;

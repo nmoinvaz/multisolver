@@ -250,6 +250,9 @@ impl<P: Precision<Native>, F: Factored<P>> Factored<P> for Deflated<F> {
         remove::<P>(&mut x, &self.basis);
         Ok(x)
     }
+    fn last_converged(&self) -> bool {
+        self.inner.last_converged()
+    }
 }
 
 /// Newton's method, damped as [`crate::newton::newton`], with every step's and every simplified correction's
