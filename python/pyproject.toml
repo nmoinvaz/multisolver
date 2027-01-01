@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "multisolver"
-version = "0.12.0"
+version = "0.12.1"
 description = "Nonlinear solvers in double-, quad- and octo-double on numpy arrays, backed by the Rust crate multisolver"
 readme = "README.md"
 license = { text = "BSD-3-Clause" }
