@@ -267,16 +267,16 @@ impl<P: Precision<Native>> WeakPairs<P> {
     pub fn drift(&self, f: &impl Inverse<P>, g: &[P::Scalar]) -> Drift {
         assert_eq!(g.len(), f.order(), "WeakPairs::drift: the length of g");
         let hi = |x: P::Scalar| P::to_dd(x).hi;
-        // y = J^-T g = sum over all i of (g . right[i]) / sigma[i] left[i]
+        // y = J^-T g, whose component along left[i] is (g . right[i]) / sigma[i] for a converged triple
         let y = f.solve_t(g);
-        let along = self.right.iter().zip(&self.sigma);
         let mut rest = y.clone();
-        for q in &self.left {
+        let along = self.left.iter().map(|q| {
             let c = dot_in::<P>(q, &rest);
             rest.iter_mut().zip(q).for_each(|(x, &q)| *x = *x - c * q);
-        }
+            hi(c).abs()
+        });
         Drift {
-            along: along.map(|(r, &s)| (hi(dot_in::<P>(g, r)) / hi(s)).abs()).collect(),
+            along: along.collect(),
             rest: norm(&rest.into_iter().map(hi).collect::<Vec<_>>()),
             most: norm(&y.into_iter().map(hi).collect::<Vec<_>>()),
         }
