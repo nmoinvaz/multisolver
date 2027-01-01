@@ -1,6 +1,7 @@
 //! The weakly determined directions of a problem at a point, and what uses them: the w weakest right singular
 //! directions of the Jacobian by inverse subspace iteration on (J^T J)^-1 and Rayleigh-Ritz, the weakest singular
-//! triples, left directions included, in the precision of the solves ([`weak_pairs`]), Newton's method with its
+//! triples, left directions included, in the precision of the solves ([`weak_pairs`]), how far a wanted number of the
+//! solution can drift along them while the residual stays small ([`WeakPairs::drift`]), Newton's method with its
 //! steps' components along such a subspace removed, and the sensitivities y = J^-T e_k of single unknowns to the
 //! residual (a change dF of the residual moves unknown k by -y . dF).
 //!
@@ -126,6 +127,29 @@ impl<P: TransposeSolve<Native>> Factors<P> {
     }
 }
 
+/// Solves with a matrix and with its transpose, which is all that [`weak_pairs`] asks of it: [`Factors`], or a
+/// structured matrix that is never formed
+pub trait Inverse<P: Precision<Native>>: Sync {
+    /// the order n of J
+    fn order(&self) -> usize;
+    /// J^-1 b
+    fn solve(&self, b: &[P::Scalar]) -> Vec<P::Scalar>;
+    /// J^-T b
+    fn solve_t(&self, b: &[P::Scalar]) -> Vec<P::Scalar>;
+}
+
+impl<P: TransposeSolve<Native>> Inverse<P> for Factors<P> {
+    fn order(&self) -> usize {
+        self.n
+    }
+    fn solve(&self, b: &[P::Scalar]) -> Vec<P::Scalar> {
+        Factors::solve(self, b)
+    }
+    fn solve_t(&self, b: &[P::Scalar]) -> Vec<P::Scalar> {
+        Factors::solve_t(self, b)
+    }
+}
+
 /// a deterministic sequence in [-1, 1) from a seed (xorshift)
 fn wave(state: &mut u64) -> f64 {
     *state ^= *state << 13;
@@ -224,22 +248,56 @@ pub struct WeakPairs<P: Precision<Native>> {
 /// Each round shrinks the other directions by (sigma_w / sigma_(w+1))^2. One-sided Jacobi rotations (M. R. Hestenes,
 /// J. SIAM 6 (1958) 51) of J^-T times the right directions then give the pairs, the small singular values to about the
 /// relative accuracy of the solves. The solves run on rayon tasks; the result does not depend on it.
-pub fn weak_pairs<P: TransposeSolve<Native>>(f: &Factors<P>, w: usize, iters: usize, seed: u64) -> WeakPairs<P> {
+pub fn weak_pairs<P: Precision<Native>>(f: &impl Inverse<P>, w: usize, iters: usize, seed: u64) -> WeakPairs<P> {
     let mut st = seed.max(1);
     let mut start = || P::from_dd(DD::from_f64(wave(&mut st)));
-    let v = (0..w).map(|_| (0..f.n).map(|_| start()).collect()).collect();
+    let v = (0..w).map(|_| (0..f.order()).map(|_| start()).collect()).collect();
     pairs_from(f, v, iters)
 }
 
-impl<P: TransposeSolve<Native>> WeakPairs<P> {
+impl<P: Precision<Native>> WeakPairs<P> {
     /// The same number of triples at other factors, such as the next Newton iterate's, by `iters` rounds from these
     /// right directions
-    pub fn at(&self, f: &Factors<P>, iters: usize) -> WeakPairs<P> {
+    pub fn at(&self, f: &impl Inverse<P>, iters: usize) -> WeakPairs<P> {
         pairs_from(f, self.right.clone(), iters)
+    }
+
+    /// How far the number g . z of the solution moves for a residual of 2-norm 1, at the factors `f` of these triples.
+    /// For a single unknown, g is its unit vector.
+    pub fn drift(&self, f: &impl Inverse<P>, g: &[P::Scalar]) -> Drift {
+        assert_eq!(g.len(), f.order(), "WeakPairs::drift: the length of g");
+        let hi = |x: P::Scalar| P::to_dd(x).hi;
+        // y = J^-T g = sum over all i of (g . right[i]) / sigma[i] left[i]
+        let y = f.solve_t(g);
+        let along = self.right.iter().zip(&self.sigma);
+        let mut rest = y.clone();
+        for q in &self.left {
+            let c = dot_in::<P>(q, &rest);
+            rest.iter_mut().zip(q).for_each(|(x, &q)| *x = *x - c * q);
+        }
+        Drift {
+            along: along.map(|(r, &s)| (hi(dot_in::<P>(g, r)) / hi(s)).abs()).collect(),
+            rest: norm(&rest.into_iter().map(hi).collect::<Vec<_>>()),
+            most: norm(&y.into_iter().map(hi).collect::<Vec<_>>()),
+        }
     }
 }
 
-fn pairs_from<P: TransposeSolve<Native>>(f: &Factors<P>, mut v: Vec<Vec<P::Scalar>>, iters: usize) -> WeakPairs<P> {
+/// How far a wanted number of the solution moves for a residual of 2-norm 1, to first order. A solve that stops at a
+/// residual |F| has fixed the number only to |F| times `most`, however small |F| is, and rounding in F counts the
+/// same. Where `along` holds nearly all of `most`, the equations leave the number free along those directions. The
+/// values are in the units of the unknowns and of the equations as given.
+#[derive(Clone, Debug)]
+pub struct Drift {
+    /// for a residual along each left direction, weakest first
+    pub along: Vec<f64>,
+    /// for the worst residual at right angles to all of these
+    pub rest: f64,
+    /// for the worst residual of all: the root of the sum of the squares of `along` and `rest`
+    pub most: f64,
+}
+
+fn pairs_from<P: Precision<Native>>(f: &impl Inverse<P>, mut v: Vec<Vec<P::Scalar>>, iters: usize) -> WeakPairs<P> {
     orthonormalize_in::<P>(&mut v);
     let mut a: Vec<Vec<P::Scalar>> = v.par_iter().map(|x| f.solve_t(x)).collect();
     for _ in 0..iters {

@@ -34,8 +34,8 @@
 //! * [`equil`]: row and column scalings that equilibrate a matrix: Ruiz's iteration and Curtis and Reid's
 //!   least-squares scaling, with a floor that keeps negligible entries from steering it;
 //! * [`subspace`]: the weakest singular directions of the Jacobian, on the right in f64 and on both sides in the
-//!   solves' precision, Newton's method with them removed from its steps, and the sensitivities of single unknowns to
-//!   the residual;
+//!   solves' precision, how far a wanted number of the solution can drift along them, Newton's method with them
+//!   removed from its steps, and the sensitivities of single unknowns to the residual;
 //! * [`winding`]: the number and the places of the zeros of an analytic function inside a polygon, by the argument
 //!   principle, and Muller's method for one zero;
 //! * [`circle`]: the winding number of an analytic function on a circle, and the places of the zeros inside from its

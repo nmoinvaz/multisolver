@@ -561,3 +561,51 @@ fn pairs_closer_than_an_f64_are_told_apart() {
     assert!(first && off <= small);
     assert!(read(&turned, 0, 0.0).1 > small, "control, the turned start");
 }
+
+/// Pass criteria: of each unknown k, at the planted A with its two weakest triples, `along` is |S_k0| 2^40 and
+/// |S_k1| 2^30, `rest` the root of the sum of (S_ki / sigma_i)^2 over the others and `most` that over all, each to
+/// 1e-13 of `most`, in all three precisions; and to 1e-13 of itself for `rest`, which is 1e-12 of `most`. Moving b by
+/// 2^-60 along left\[0\] moves the unknown by 2^-60 `along`\[0\] to 1e-13 of that. Controls: the number's row of S
+/// read one row off, and the residual put along right\[0\], must miss.
+#[test]
+fn drift_is_the_planted_one() {
+    fn run<P: TransposeSolve<Native>>(name: &str) {
+        let (f, s, sg) = (factors::<P>(0), planted().1, sigma());
+        let p = weak_pairs(&f, 2, 8, 7);
+        let unit = |k: usize| -> Vec<P::Scalar> { (0..N).map(|i| if i == k { P::ONE } else { P::ZERO }).collect() };
+        let root = |k: usize, from: usize| (from..N).map(|i| (s[k][i].hi / sg[i]).powi(2)).sum::<f64>().sqrt();
+        let miss = |k: usize, at: usize| {
+            let d = p.drift(&f, &unit(k));
+            let want = [s[at][0].hi.abs() / sg[0], s[at][1].hi.abs() / sg[1], root(at, 0)];
+            let got = [d.along[0], d.along[1], d.most];
+            let off = got
+                .iter()
+                .zip(want)
+                .map(|(g, w)| (g - w).abs() / d.most)
+                .fold(0.0, nan_max);
+            (off, (d.rest - root(at, 2)).abs() / root(at, 2))
+        };
+        // the unknowns that the weakest direction moves
+        let moved: Vec<usize> = (0..N).filter(|&k| s[k][0].hi != 0.0).collect();
+        let step = DD::from_f64(2f64.powi(-60));
+        let shift = |k: usize, by: &[P::Scalar]| {
+            let db: Vec<P::Scalar> = by.iter().map(|&x| x * P::from_dd(step)).collect();
+            let want = 2f64.powi(-60) * p.drift(&f, &unit(k)).along[0];
+            (P::to_dd(f.solve(&db)[k]).hi.abs() - want).abs() / want
+        };
+        let off = (0..N)
+            .map(|k| miss(k, k))
+            .fold((0.0, 0.0), |a, b| (nan_max(a.0, b.0), nan_max(a.1, b.1)));
+        let moves = moved.iter().map(|&k| shift(k, &p.left[0])).fold(0.0, nan_max);
+        println!(
+            "{name}: off by {:.1e}, rest by {:.1e}, a real shift by {moves:.1e}",
+            off.0, off.1
+        );
+        assert!(off.0 <= 1e-13 && off.1 <= 1e-13 && moves <= 1e-13);
+        assert!((0..N).any(|k| miss(k, (k + 1) % N).0 > 1e-13));
+        assert!(moved.iter().any(|&k| shift(k, &p.right[0]) > 1e-13));
+    }
+    run::<Double>("Double");
+    run::<Quad>("Quad");
+    run::<Octo>("Octo");
+}
