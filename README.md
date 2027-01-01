@@ -101,6 +101,11 @@ The graphs are planted problems too: `cargo run --release --example graphs` comp
 The lower bounds of `kantorovich` are proved in Lean 4 on Mathlib, in exact arithmetic, in [`lean`](lean): `lake build`
 there checks them and their controls.
 
+## Python
+
+The folder `python` has bindings for numpy arrays: Newton's method on Python functions, the walk, the tests of a result,
+the zero counts and the limits ([python/README.md](python/README.md)). From a clone, `pip install ./python`.
+
 ## Related crates
 
 - [multidouble](https://github.com/nmoinvaz/multidouble) is the double-, quad- and octo-double arithmetic this crate

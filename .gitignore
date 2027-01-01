@@ -1,4 +1,9 @@
 /target
+/python/target
+*.so
+*.pyd
+.pytest_cache/
+.ruff_cache/
 /.claude/
 __pycache__/
 /lean/.lake

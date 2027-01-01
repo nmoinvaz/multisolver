@@ -1,0 +1,27 @@
+[package]
+name = "multisolver-python"
+version = "0.12.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Python bindings of multisolver: Newton's method, continuation, weak directions, zero counts and limits in double-, quad- and octo-double on numpy arrays"
+license = "BSD-3-Clause"
+repository = "https://github.com/nmoinvaz/multisolver"
+publish = false
+
+# Its own workspace, so that PyO3 and numpy stay out of the library's build and lock file.
+[workspace]
+
+[lib]
+name = "_multisolver"
+crate-type = ["cdylib"]
+
+[dependencies]
+multisolver = { path = ".." }
+numpy = "0.30"
+pyo3 = { version = "0.30", features = ["extension-module"] }
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+# macOS 27's dyld refuses an extension whose string table cargo's own strip has left misaligned
+strip = false
