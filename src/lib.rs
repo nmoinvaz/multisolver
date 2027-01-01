@@ -10,6 +10,8 @@
 //!   stage ended at its floor by the floor rule;
 //! * [`kantorovich`]: the a-posteriori Kantorovich quantities of a Newton run (theta, `[h]`, `[omega]`) and its error
 //!   estimate;
+//! * [`confirm`]: whether a solve has fixed the number it was made for, by solves from starts on both sides of it and on
+//!   a finer grid;
 //! * [`quasi`]: Newton's method with Broyden's updates between its factorizations (Deuflhard's QNERR);
 //! * [`gcr`]: a preconditioned Krylov solver (GMRES in its GCR form) on exact Jacobian-vector products, and the Newton
 //!   method whose steps it refines from an approximate factorization;
@@ -79,6 +81,7 @@
 pub mod anm;
 pub mod arclength;
 pub mod circle;
+pub mod confirm;
 pub mod deflation;
 pub mod eig;
 pub mod equil;
