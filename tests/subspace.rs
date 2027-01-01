@@ -565,7 +565,8 @@ fn pairs_closer_than_an_f64_are_told_apart() {
 /// Pass criteria: of each unknown k, at the planted A with its two weakest triples, `along` is |S_k0| 2^40 and
 /// |S_k1| 2^30, `rest` the root of the sum of (S_ki / sigma_i)^2 over the others and `most` that over all, each to
 /// 1e-13 of `most`, in all three precisions; and to 1e-13 of itself for `rest`, which is 1e-12 of `most`. Moving b by
-/// 2^-60 along left\[0\] moves the unknown by 2^-60 `along`\[0\] to 1e-13 of that. Controls: the number's row of S
+/// 2^-60 along left\[0\] moves the unknown by 2^-60 `along`\[0\] to 1e-13 of that. Of triples taken without a round the
+/// squares of `along` and `rest` add up to that of `most` to 1e-13 all the same. Controls: the number's row of S
 /// read one row off, and the residual put along right\[0\], must miss.
 #[test]
 fn drift_is_the_planted_one() {
@@ -602,6 +603,18 @@ fn drift_is_the_planted_one() {
             off.0, off.1
         );
         assert!(off.0 <= 1e-13 && off.1 <= 1e-13 && moves <= 1e-13);
+        // triples far from converged still split the whole into parts that add up
+        let raw = weak_pairs(&f, 2, 0, 7);
+        for k in 0..N {
+            let d = raw.drift(&f, &unit(k));
+            let sum = d
+                .along
+                .iter()
+                .chain([&d.rest])
+                .map(|x| (x / d.most).powi(2))
+                .sum::<f64>();
+            assert!((sum - 1.0).abs() <= 1e-13, "{name}, unknown {k}: {sum}");
+        }
         assert!((0..N).any(|k| miss(k, (k + 1) % N).0 > 1e-13));
         assert!(moved.iter().any(|&k| shift(k, &p.right[0]) > 1e-13));
     }
