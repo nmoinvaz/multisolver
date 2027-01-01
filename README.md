@@ -35,7 +35,7 @@ series of order N costs N orders rather than N evaluations of growing length.
 | `homotopy` | a homotopy in a held offset, F(z) - a - (1 - t) b from a start that solves it at t = 0, with a tangent predictor, a Newton corrector and step control that stops at a fold |
 | `lm` | the Levenberg-Marquardt method, for starts where Newton's method stalls or its Jacobian is singular, its steps solved in double-double in any precision, handing over to Newton near the root |
 | `equil` | row and column scalings that equilibrate a matrix: Ruiz's iteration in the max norm and Curtis and Reid's least-squares scaling, with a floor that keeps negligible entries from steering it, rounded to powers of two if wanted |
-| `subspace` | the weakest singular directions of the Jacobian, on the right in f64 or on both sides in the precision of the solves, Newton's method with them removed from its steps, the sensitivities of single unknowns, and the 1-norm condition estimate |
+| `subspace` | the weakest singular directions of the Jacobian, on the right in f64 or on both sides in the precision of the solves, how far a wanted number of the solution can drift along them while the residual stays small, Newton's method with them removed from its steps, the sensitivities of single unknowns, and the 1-norm condition estimate |
 
 Newton's method takes the same steps in every precision until it reaches that precision's floor.
 
