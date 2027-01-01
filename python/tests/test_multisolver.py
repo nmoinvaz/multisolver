@@ -117,6 +117,9 @@ def test_wrong_shapes_and_types_are_refused():
         ms.newton(lambda z: z * 1j, j, good)
     with pytest.raises(TypeError, match="object"):
         ms.newton(lambda z: np.array([[mp.mpf(1)], [mp.mpf(0)]]), j, good)
+    with pytest.raises(TypeError, match="2\\*\\*53"):
+        ms.newton(f, j, np.array([[2**53 + 1], [0]]))
+    assert ms.wynn(np.array([[2**53], [0]]))[0, 0] == 2.0**53
     for kw in ({"damping": "no"}, {"factor": "no"}, {"factor": "dd", "every": 2}, {"every": 0}):
         with pytest.raises(ValueError):
             ms.newton(f, j, good, **kw)
@@ -282,6 +285,8 @@ def test_limits():
     assert abs(ms.leading_exponent([float(x) for x in h], f)[-1] - 1) <= 1e-3
     coef, rms = ms.poly_limit(t[:, 8:], f[:, 8:], 3)
     assert abs(value(coef[:, 0]) - mp.e) <= 1e-8 and rms <= 1e-8
+    with pytest.raises(ValueError, match="one shape"):
+        ms.poly_limit(np.zeros((0, 3)), np.zeros((0, 3)), 1)
     geometric = np.array([split(1 - mp.mpf(1) / 3**n, 2) for n in range(12)]).T
     assert abs(value(ms.wynn(geometric)[:, 2]) - 1) <= 1e-28
 

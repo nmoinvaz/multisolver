@@ -66,6 +66,8 @@ def _f64(v, name):
     a = np.asarray(v)
     if a.dtype.kind not in "biuf" or a.dtype.kind == "f" and a.dtype.itemsize > 8:
         raise TypeError(f"{name} must be float64 numbers, not {a.dtype}")
+    if a.dtype.kind in "iu" and a.size and (a.max() > 2**53 or a.min() < -(2**53)):
+        raise TypeError(f"{name} must not have integers beyond 2**53, which float64 rounds")
     if a.ndim == 0:
         raise TypeError(f"{name} must be an array, not a single number")
     a = np.ascontiguousarray(a, dtype=np.float64)

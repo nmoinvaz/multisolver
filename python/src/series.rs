@@ -13,7 +13,11 @@ type Arr<'py> = Bound<'py, PyArray2<f64>>;
 /// two sequences of one shape
 fn two(t: &Bound<'_, PyAny>, f: &Bound<'_, PyAny>) -> PyResult<[Vec<Vec<f64>>; 2]> {
     let (t, f) = (parts(t, "t")?, parts(f, "f")?);
-    if t.len() != f.len() || t.iter().zip(&f).any(|(a, b)| a.len() != b.len()) || t.iter().any(Vec::is_empty) {
+    if t.is_empty()
+        || t.len() != f.len()
+        || t.iter().zip(&f).any(|(a, b)| a.len() != b.len())
+        || t.iter().any(Vec::is_empty)
+    {
         return Err(PyValueError::new_err(
             "t and f must have one shape, (parts, n) with n of at least 1",
         ));
