@@ -1,6 +1,6 @@
 [package]
 name = "multisolver-python"
-version = "0.12.1"
+version = "0.12.2"
 edition = "2021"
 rust-version = "1.89"
 description = "Python bindings of multisolver: Newton's method, continuation, weak directions, zero counts and limits in double-, quad- and octo-double on numpy arrays"
